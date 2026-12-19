@@ -3,13 +3,14 @@
 
 import {
   Color, Move, PieceType, Position, START_FEN, applyMove, isInCheck,
-  isSquareAttacked, legalMoves, moveTo, opponent, parseFen, positionKey,
+  legalMoves, moveTo, opponent, parseFen, positionKey,
   pseudoTargets, toFen,
 } from './board.js';
 import { toChineseNotation } from './notation.js';
 
 /**
- * 連續未吃子半步上限，達到判和（休閒規則）。
+ * 連續未吃子半步門檻（休閒規則）：達到時不自動判和，
+ * 改觸發 needs-decision 協議提示（悔棋或同意和棋）。
  * 門檻待查證：上游引擎搜尋內部用 120 半步；正式競賽自然限著標準尚未定案，
  * 第一版先用 120 並在介面明示為休閒規則。
  */
@@ -22,11 +23,11 @@ export type GameStatus =
   | { kind: 'ongoing'; inCheck: boolean }
   | { kind: 'checkmate'; winner: Color }
   | { kind: 'stalemate'; winner: Color }
-  | { kind: 'draw'; reason: 'no-capture-limit' | 'repetition' }
+  | { kind: 'draw'; reason: 'repetition' | 'agreed' }
   | { kind: 'perpetual-check-loss'; loser: Color; winner: Color }
   | {
       kind: 'needs-decision';
-      reason: 'complex-repetition';
+      reason: 'complex-repetition' | 'no-capture-limit';
       detail: string;
     };
 
@@ -34,16 +35,36 @@ export interface GameJson {
   version: 1;
   initialFen: string;
   moves: Move[];
+  /** 雙方協議和棋（舊版 JSON 無此欄位，讀取時視為 false） */
+  agreedDraw?: boolean;
 }
+
+/** 棋局 JSON 匯入上限：文字長度與著法數，避免畸形超大輸入 */
+export const MAX_GAME_JSON_LENGTH = 200000;
+export const MAX_GAME_MOVES = 2000;
 
 export class Game {
   readonly initialFen: string;
   private positions: Position[];
+  /** 與 positions 平行的局面識別鍵快取，避免重複偵測反覆重算 FEN */
+  private positionKeys: string[];
   readonly moves: Move[] = [];
+  private agreedDrawFlag = false;
 
   constructor(initialFen: string = START_FEN) {
     this.initialFen = initialFen;
-    this.positions = [parseFen(initialFen)];
+    const initial = parseFen(initialFen);
+    this.positions = [initial];
+    this.positionKeys = [positionKey(initial)];
+  }
+
+  get agreedDraw(): boolean {
+    return this.agreedDrawFlag;
+  }
+
+  /** 協議和棋（needs-decision 時由介面呼叫；納入棋局 JSON） */
+  agreeDraw(): void {
+    this.agreedDrawFlag = true;
   }
 
   get position(): Position {
@@ -68,7 +89,9 @@ export class Game {
     if (!legalMoves(this.position).includes(move)) {
       throw new Error(`非法著法：${move}`);
     }
-    this.positions.push(applyMove(this.position, move));
+    const next = applyMove(this.position, move);
+    this.positions.push(next);
+    this.positionKeys.push(positionKey(next));
     this.moves.push(move);
     return this.status();
   }
@@ -77,6 +100,8 @@ export class Game {
     if (this.moves.length === 0) return false;
     this.moves.pop();
     this.positions.pop();
+    this.positionKeys.pop();
+    this.agreedDrawFlag = false;
     return true;
   }
 
@@ -98,22 +123,32 @@ export class Game {
         ? { kind: 'checkmate', winner: opponent(pos.side) }
         : { kind: 'stalemate', winner: opponent(pos.side) };
     }
-    if (pos.halfmove >= NO_CAPTURE_LIMIT_HALFMOVES) {
-      return { kind: 'draw', reason: 'no-capture-limit' };
-    }
+    // 重複裁決優先於自然限著：明確長將判負／明確一般重複判和先行
     const repetition = this.repetitionStatus();
+    if (repetition && repetition.kind !== 'needs-decision') return repetition;
+    if (this.agreedDrawFlag) return { kind: 'draw', reason: 'agreed' };
     if (repetition) return repetition;
+    if (pos.halfmove >= NO_CAPTURE_LIMIT_HALFMOVES) {
+      return {
+        kind: 'needs-decision',
+        reason: 'no-capture-limit',
+        detail:
+          `連續未吃子達 ${pos.halfmove} 半步（休閒規則門檻 ${NO_CAPTURE_LIMIT_HALFMOVES} 半步，` +
+          '門檻待查證），不自動判和，請悔棋或協議和棋',
+      };
+    }
     return { kind: 'ongoing', inCheck: isInCheck(pos, pos.side) };
   }
 
   /**
-   * 重複局面裁決（休閒規則簡化版）：
-   * - 單方在重複循環中每步都將軍（長將）→ 該方判負
-   * - 雙方都長將，或疑似長捉（一方每步都攻擊同一子）→ 暫停，等待人工裁決
-   * - 其餘一般重複 → 判和
+   * 重複局面裁決（休閒規則，保守分類）：
+   * - 明確單方長將：一方在循環中每步都將軍、對方從未將軍 → 長將方判負
+   * - 明確一般重複：循環中雙方都未將軍、也沒有一方每步攻擊同一子 → 判和
+   * - 其餘無法可靠分類（雙方長將、交替將捉、疑似長捉等）→ needs-decision
+   *   暫停提示悔棋或協議和棋，不直接判和。正式長捉裁決不在休閒規則範圍。
    */
   private repetitionStatus(): GameStatus | null {
-    const keys = this.positions.map(positionKey);
+    const keys = this.positionKeys;
     const currentKey = keys[keys.length - 1];
     const occurrences: number[] = [];
     keys.forEach((key, i) => {
@@ -128,63 +163,50 @@ export class Game {
       red: [],
       black: [],
     };
-    const attackerTypeBySide: Record<Color, PieceType[]> = { red: [], black: [] };
     for (let i = cycleStart; i < this.moves.length; i++) {
       const mover = this.positions[i].side;
       const after = this.positions[i + 1];
       checkBySide[mover].push(isInCheck(after, after.side));
       attackedBySide[mover].push(this.attackedPieces(after, moveTo(this.moves[i])));
-      const moved = after.board[moveTo(this.moves[i])];
-      attackerTypeBySide[mover].push(moved ? moved.type : 'P');
     }
     const allCheck = (color: Color) =>
       checkBySide[color].length > 0 && checkBySide[color].every(Boolean);
-    const redCheck = allCheck('red');
-    const blackCheck = allCheck('black');
-    if (redCheck && blackCheck) {
+    const anyCheck = (color: Color) => checkBySide[color].some(Boolean);
+    const redAll = allCheck('red');
+    const blackAll = allCheck('black');
+    // 明確單方長將：一方步步將軍且對方從未將軍
+    if (redAll !== blackAll) {
+      const loser: Color = redAll ? 'red' : 'black';
+      if (!anyCheck(opponent(loser))) {
+        return { kind: 'perpetual-check-loss', loser, winner: opponent(loser) };
+      }
+    }
+    if (anyCheck('red') || anyCheck('black')) {
       return {
         kind: 'needs-decision',
         reason: 'complex-repetition',
-        detail: '雙方在重複循環中都步步將軍，休閒規則不自動裁決，請悔棋或協議和棋',
+        detail:
+          '重複循環中涉及將軍但非明確單方長將（可能為雙方長將或交替將捉），' +
+          '休閒規則不自動裁決，請悔棋或協議和棋',
       };
     }
-    if (redCheck || blackCheck) {
-      const loser: Color = redCheck ? 'red' : 'black';
-      return { kind: 'perpetual-check-loss', loser, winner: opponent(loser) };
-    }
-    // 疑似長捉（窄啟發式，避免一般重複誤判）：一方的每一步都攻擊
-    // 同一個對方棋子、該子在循環中曾移動逃避、且攻擊子價值不高於被捉子。
-    // 正式長捉裁決不在休閒規則範圍，只暫停提示人工處理。
-    const VALUES: Record<PieceType, number> = {
-      K: 100, R: 9, C: 5, N: 4, B: 2, A: 2, P: 1,
-    };
-    const chase = (color: Color) => {
+    // 疑似長捉（保守偵測）：一方在循環中每一步都攻擊同一個對方棋子。
+    // 不要求該子無保護或價值高低——無法可靠分類就暫停，不直接判和。
+    const repeatedAttack = (color: Color) => {
       const maps = attackedBySide[color];
       if (maps.length === 0) return false;
       let common = new Set(maps[0].keys());
       for (const map of maps.slice(1)) {
         common = new Set([...common].filter((id) => map.has(id)));
       }
-      for (const id of common) {
-        const targetType = maps[0].get(id)!;
-        const attackerOk = attackerTypeBySide[color].every(
-          (t) => VALUES[t] < VALUES[targetType],
-        );
-        if (!attackerOk) continue;
-        const squares = new Set<number>();
-        for (let i = cycleStart; i < this.positions.length; i++) {
-          const idx = this.positions[i].board.findIndex((p) => p && p.id === id);
-          if (idx >= 0) squares.add(idx);
-        }
-        if (squares.size > 1) return true;
-      }
-      return false;
+      return common.size > 0;
     };
-    if (chase('red') || chase('black')) {
+    if (repeatedAttack('red') || repeatedAttack('black')) {
       return {
         kind: 'needs-decision',
         reason: 'complex-repetition',
-        detail: '重複循環中疑似長捉，休閒規則不自動裁決，請悔棋或協議和棋',
+        detail:
+          '重複循環中疑似長捉，休閒規則不自動裁決，請悔棋或協議和棋',
       };
     }
     return { kind: 'draw', reason: 'repetition' };
@@ -192,7 +214,7 @@ export class Game {
 
   /**
    * 走子後，落在 to 格的棋子所攻擊的對方棋子（id → 兵種，不含將帥）。
-   * 被捉子若有己方保護則不計（休閒規則簡化）。
+   * 保守偵測：被捉子即使有保護也計入，無法可靠分類時交 needs-decision。
    */
   private attackedPieces(pos: Position, from: number): Map<number, PieceType> {
     const result = new Map<number, PieceType>();
@@ -201,7 +223,6 @@ export class Game {
     for (const target of pseudoTargets(pos, from)) {
       const victim = pos.board[target];
       if (!victim || victim.color === piece.color || victim.type === 'K') continue;
-      if (isSquareAttacked(pos, target, victim.color)) continue;
       result.set(victim.id, victim.type);
     }
     return result;
@@ -228,14 +249,33 @@ export class Game {
     });
   }
 
+  /**
+   * 直接複製歷史快照（positions／positionKeys／moves 陣列淺複製）。
+   * Position 與 Piece 物件在走子時不被修改（applyMove 產生新陣列），
+   * 故淺複製安全；避免舊版重播整份歷史造成中後期主執行緒阻塞。
+   */
   clone(): Game {
     const game = new Game(this.initialFen);
-    for (const move of this.moves) game.move(move);
+    const internals = game as unknown as {
+      positions: Position[];
+      positionKeys: string[];
+      agreedDrawFlag: boolean;
+    };
+    internals.positions = this.positions.slice();
+    internals.positionKeys = this.positionKeys.slice();
+    internals.agreedDrawFlag = this.agreedDrawFlag;
+    game.moves.push(...this.moves);
     return game;
   }
 
   toJson(): GameJson {
-    return { version: 1, initialFen: this.initialFen, moves: [...this.moves] };
+    const json: GameJson = {
+      version: 1,
+      initialFen: this.initialFen,
+      moves: [...this.moves],
+    };
+    if (this.agreedDrawFlag) json.agreedDraw = true;
+    return json;
   }
 
   serialize(): string {
@@ -243,11 +283,28 @@ export class Game {
   }
 
   static fromJson(json: GameJson): Game {
-    if (!json || json.version !== 1) {
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      throw new Error('棋局資料格式損壞');
+    }
+    // 欄位白名單驗證：未知欄位直接拒絕，畸形資料不進入棋局
+    const allowed = new Set(['version', 'initialFen', 'moves', 'agreedDraw']);
+    for (const key of Object.keys(json)) {
+      if (!allowed.has(key)) throw new Error(`棋局資料有未知欄位：${key}`);
+    }
+    if (json.version !== 1) {
       throw new Error('棋局資料版本不支援');
     }
     if (typeof json.initialFen !== 'string' || !Array.isArray(json.moves)) {
       throw new Error('棋局資料格式損壞');
+    }
+    if (json.moves.length > MAX_GAME_MOVES) {
+      throw new Error(`棋局著法數超過上限 ${MAX_GAME_MOVES}`);
+    }
+    if (
+      json.agreedDraw !== undefined &&
+      typeof json.agreedDraw !== 'boolean'
+    ) {
+      throw new Error('棋局資料 agreedDraw 應為布林值');
     }
     const game = new Game(json.initialFen);
     for (const move of json.moves) {
@@ -256,6 +313,7 @@ export class Game {
       }
       game.move(move);
     }
+    if (json.agreedDraw) game.agreeDraw();
     return game;
   }
 }
@@ -267,11 +325,30 @@ export interface DeserializeResult {
   error?: string;
 }
 
+/**
+ * 解析棋局 JSON 文字（含大小上限）；格式錯誤時拋錯（中文訊息）。
+ * 匯入介面用此函式顯示錯誤；存局讀取用 deserializeGame 降級。
+ */
+export function parseGameJson(text: string): Game {
+  if (typeof text !== 'string' || text.trim() === '') {
+    throw new Error('棋局 JSON 是空的');
+  }
+  if (text.length > MAX_GAME_JSON_LENGTH) {
+    throw new Error(`棋局 JSON 超過長度上限 ${MAX_GAME_JSON_LENGTH} 字元`);
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw new Error('棋局 JSON 不是有效的 JSON 文字');
+  }
+  return Game.fromJson(parsed as GameJson);
+}
+
 /** 反序列化棋局 JSON；資料損壞時降級回傳新棋局，不拋錯 */
 export function deserializeGame(text: string): DeserializeResult {
   try {
-    const parsed = JSON.parse(text) as GameJson;
-    return { game: Game.fromJson(parsed), recovered: false };
+    return { game: parseGameJson(text), recovered: false };
   } catch (err) {
     return {
       game: new Game(),
@@ -279,4 +356,38 @@ export function deserializeGame(text: string): DeserializeResult {
       error: err instanceof Error ? err.message : String(err),
     };
   }
+}
+
+export interface ValidatedHint {
+  move: Move;
+  /** 後續變化著法（不含建議步本身，最多 3 手）；PV 不可靠時為空陣列 */
+  followUpMoves: Move[];
+}
+
+/**
+ * 建議步裁決驗證：最佳步必須合法且經裁決層過濾（不推薦長將判負步），
+ * 否則回傳 null 由呼叫端改選或提示。PV 必須與最佳步同一搜尋結果
+ * （pv[0] === bestMove）且逐步合法，否則省略 PV 只給建議步本身。
+ */
+export function validateHint(
+  game: Game,
+  bestMove: Move,
+  pv: Move[],
+): ValidatedHint | null {
+  if (!game.legalMoves().includes(bestMove)) return null;
+  if (game.filterAiCandidates([{ move: bestMove }]).length === 0) return null;
+  if (!Array.isArray(pv) || pv[0] !== bestMove) {
+    return { move: bestMove, followUpMoves: [] };
+  }
+  const followUpMoves: Move[] = [];
+  let pos = game.position;
+  for (const move of pv.slice(0, 4)) {
+    if (typeof move !== 'string' || !legalMoves(pos).includes(move)) {
+      return { move: bestMove, followUpMoves: [] };
+    }
+    pos = applyMove(pos, move);
+    if (move !== bestMove) followUpMoves.push(move);
+    if (followUpMoves.length >= 3) break;
+  }
+  return { move: bestMove, followUpMoves };
 }

@@ -1,5 +1,8 @@
 // 四級難度參數與候選步抽樣（純函式，可單元測試）
-// 原則：只從「容許評分落差內」的候選步選，絕不亂下；
+// 原則：只從「容許評分落差內」的候選步選，絕不亂下。
+// 分數尺度：厘兵，兵 = 100（引擎原始分數在 engine.ts 統一換算，
+// 上游子力兵 30／士相 120／馬 270／炮 285／車 600，換算後馬 900、車 2000）。
+// 將殺分數獨立處理（見 MATE_THRESHOLD_CP），不以一般落差抽樣誤判。
 // 參數為初始值，待試玩手感調整（見 README）。
 
 import type { Move } from './board.js';
@@ -20,11 +23,18 @@ export interface DifficultyLevel {
 }
 
 export const DIFFICULTY_LEVELS: DifficultyLevel[] = [
-  { level: 1, name: '入門', depth: 2, timeMs: 500, candidateCount: 8, toleranceCp: 300, nonBestProbability: 0.7 },
-  { level: 2, name: '休閒', depth: 3, timeMs: 1000, candidateCount: 5, toleranceCp: 150, nonBestProbability: 0.45 },
-  { level: 3, name: '進階', depth: 4, timeMs: 2000, candidateCount: 4, toleranceCp: 80, nonBestProbability: 0.25 },
-  { level: 4, name: '高手', depth: 5, timeMs: 3000, candidateCount: 3, toleranceCp: 30, nonBestProbability: 0.1 },
+  { level: 1, name: '入門', depth: 2, timeMs: 500, candidateCount: 4, toleranceCp: 150, nonBestProbability: 0.4 },
+  { level: 2, name: '休閒', depth: 3, timeMs: 1000, candidateCount: 3, toleranceCp: 80, nonBestProbability: 0.25 },
+  { level: 3, name: '進階', depth: 4, timeMs: 2000, candidateCount: 2, toleranceCp: 40, nonBestProbability: 0.1 },
+  { level: 4, name: '高手', depth: 5, timeMs: 3000, candidateCount: 1, toleranceCp: 0, nonBestProbability: 0 },
 ];
+
+/** 將殺分數門檻（厘兵尺度）：絕對值達此視為將殺分數，與一般子力分數分開處理 */
+export const MATE_THRESHOLD_CP = 90000;
+
+export function isMateScore(scoreCp: number): boolean {
+  return Math.abs(scoreCp) >= MATE_THRESHOLD_CP;
+}
 
 export function difficultyByLevel(level: number): DifficultyLevel {
   return DIFFICULTY_LEVELS.find((d) => d.level === level) ?? DIFFICULTY_LEVELS[1];
@@ -50,7 +60,15 @@ export function pickCandidate(
   const best = sorted[0];
   const eligible = sorted
     .slice(0, difficulty.candidateCount)
-    .filter((c) => best.score - c.score <= difficulty.toleranceCp);
+    .filter((c) => {
+      // 將殺分數獨立處理：最佳步是勝勢將殺時，只在同為將殺的步中抽樣，
+      // 不因落差計算把將殺步換成一般步；最佳步是敗勢將殺時同理只比將殺步。
+      if (isMateScore(best.score) !== isMateScore(c.score)) return false;
+      if (isMateScore(best.score) && Math.sign(best.score) !== Math.sign(c.score)) {
+        return false;
+      }
+      return best.score - c.score <= difficulty.toleranceCp;
+    });
   if (eligible.length <= 1) return best;
   if (rng() >= difficulty.nonBestProbability) return best;
   const nonBest = eligible.slice(1);

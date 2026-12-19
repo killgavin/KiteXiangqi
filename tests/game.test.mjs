@@ -5,7 +5,7 @@ import { XiangqiEngine } from '../dist/src/engine/engine.js';
 import { START_FEN } from '../dist/src/core/board.js';
 
 test('將死與困斃裁決', () => {
-  const mate = new Game('R3k4/R8/4R4/9/9/9/9/9/9/5K3 b - - 0 1');
+  const mate = new Game('4k4/3P1P3/4R4/9/9/9/9/9/9/5K3 b - - 0 1');
   assert.deepEqual(mate.status(), { kind: 'checkmate', winner: 'red' });
   const stale = new Game('4k4/3R1R3/9/9/9/9/9/9/9/5K3 b - - 0 1');
   assert.deepEqual(stale.status(), { kind: 'stalemate', winner: 'red' });
@@ -33,16 +33,16 @@ test('一般重複判和', () => {
 });
 
 test('單方長將判負與 AI 根步過濾', () => {
-  const game = new Game('4k4/9/9/4R4/9/9/9/9/9/5K3 w - - 0 1');
-  const seq = ['e6e7', 'e9d9', 'e7d7', 'd9e9', 'd7e7', 'e9d9', 'e7d7', 'd9e9'];
+  const game = new Game('4k4/9/9/R8/9/9/9/9/9/5K3 w - - 0 1');
+  const seq = ['a6e6', 'e9d9', 'e6d6', 'd9e9', 'd6e6', 'e9d9', 'e6d6', 'd9e9'];
   for (const move of seq) game.move(move);
-  // 下一步 d7e7 會形成第三次重複且紅方步步將軍，應被過濾
+  // 下一步 d6e6 會形成第三次重複且紅方步步將軍，應被過濾
   const filtered = game.filterAiCandidates([
-    { move: 'd7e7', score: 100 },
-    { move: 'd7d6', score: 0 },
+    { move: 'd6e6', score: 100 },
+    { move: 'd6d5', score: 0 },
   ]);
-  assert.deepEqual(filtered.map((c) => c.move), ['d7d6']);
-  const status = game.move('d7e7');
+  assert.deepEqual(filtered.map((c) => c.move), ['d6d5']);
+  const status = game.move('d6e6');
   assert.deepEqual(status, {
     kind: 'perpetual-check-loss',
     loser: 'red',
@@ -50,10 +50,16 @@ test('單方長將判負與 AI 根步過濾', () => {
   });
 });
 
-test('無吃子上限判和', () => {
+test('無吃子達門檻觸發協議提示、不自動判和', () => {
   const game = new Game('3k5/9/9/9/9/9/9/9/9/R3K4 w - - 119 60');
   const status = game.move('a0a1');
-  assert.deepEqual(status, { kind: 'draw', reason: 'no-capture-limit' });
+  assert.equal(status.kind, 'needs-decision');
+  assert.equal(status.reason, 'no-capture-limit');
+  // 協議和棋可解除暫停；悔棋也可續弈
+  game.agreeDraw();
+  assert.deepEqual(game.status(), { kind: 'draw', reason: 'agreed' });
+  game.undo();
+  assert.equal(game.status().kind, 'ongoing');
 });
 
 test('棋局 JSON 序列化與損壞降級', () => {

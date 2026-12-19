@@ -88,35 +88,61 @@ const TYPE_TO_FEN: Record<PieceType, string> = {
 
 export class FenError extends Error {}
 
-/** 解析 FEN，格式錯誤時拋 FenError（中文訊息） */
+/** FEN 匯入長度上限（字元），避免畸形超長輸入 */
+export const MAX_FEN_LENGTH = 256;
+
+/** 每方各兵種數量上限（象棋無升變，不得超過初始數量） */
+const PIECE_COUNT_LIMIT: Record<PieceType, number> = {
+  K: 1, A: 2, B: 2, N: 2, R: 2, C: 2, P: 5,
+};
+
+/**
+ * 解析 FEN 並驗證為可對弈局面，格式錯誤或局面不合法時拋 FenError（中文訊息）。
+ * 可對弈驗證：將帥恰各一且在九宮內、將帥不照面、非行棋方未被將軍、
+ * 各兵種數量不超限。
+ */
 export function parseFen(fen: string): Position {
   if (typeof fen !== 'string' || fen.trim() === '') {
     throw new FenError('FEN 是空的');
   }
+  if (fen.length > MAX_FEN_LENGTH) {
+    throw new FenError(`FEN 超過長度上限 ${MAX_FEN_LENGTH} 字元`);
+  }
   const parts = fen.trim().split(/\s+/);
+  if (parts.length > 6) {
+    throw new FenError('FEN 欄位過多，應為「棋盤 行棋方 - - 未吃子計數 回合數」');
+  }
+  for (const idx of [2, 3]) {
+    if (parts.length > idx && parts[idx] !== '-') {
+      throw new FenError('FEN 第三、四欄應為「-」');
+    }
+  }
   const rows = parts[0].split('/');
   if (rows.length !== 10) {
     throw new FenError(`FEN 應有 10 橫列，實際 ${rows.length} 列`);
   }
   const board: (Piece | null)[] = new Array(90).fill(null);
   let nextId = 1;
-  let redKings = 0;
-  let blackKings = 0;
+  const counts: Record<Color, Record<PieceType, number>> = {
+    red: { K: 0, A: 0, B: 0, N: 0, R: 0, C: 0, P: 0 },
+    black: { K: 0, A: 0, B: 0, N: 0, R: 0, C: 0, P: 0 },
+  };
   for (let row = 0; row < 10; row++) {
     const rank = 9 - row;
     let file = 0;
+    let prevDigit = false;
     for (const ch of rows[row]) {
       if (ch >= '1' && ch <= '9') {
+        if (prevDigit) throw new FenError(`FEN 第 ${row + 1} 列有連續數字`);
+        prevDigit = true;
         file += ch.charCodeAt(0) - 48;
       } else {
+        prevDigit = false;
         const spec = FEN_PIECES[ch];
         if (!spec) throw new FenError(`FEN 有無法辨識的棋子符號「${ch}」`);
         if (file > 8) throw new FenError(`FEN 第 ${row + 1} 列超過 9 格`);
         board[indexOf(file, rank)] = { id: nextId++, type: spec.type, color: spec.color };
-        if (spec.type === 'K') {
-          if (spec.color === 'red') redKings++;
-          else blackKings++;
-        }
+        counts[spec.color][spec.type]++;
         file++;
       }
     }
@@ -124,8 +150,18 @@ export function parseFen(fen: string): Position {
       throw new FenError(`FEN 第 ${row + 1} 列應合計 9 格，實際 ${file} 格`);
     }
   }
-  if (redKings !== 1 || blackKings !== 1) {
+  if (counts.red.K !== 1 || counts.black.K !== 1) {
     throw new FenError('FEN 必須恰有一個帥與一個將');
+  }
+  for (const color of ['red', 'black'] as Color[]) {
+    for (const type of Object.keys(PIECE_COUNT_LIMIT) as PieceType[]) {
+      if (counts[color][type] > PIECE_COUNT_LIMIT[type]) {
+        const sideName = color === 'red' ? '紅方' : '黑方';
+        throw new FenError(
+          `FEN ${sideName}棋子「${type}」數量 ${counts[color][type]} 超過上限 ${PIECE_COUNT_LIMIT[type]}`,
+        );
+      }
+    }
   }
   let side: Color = 'red';
   if (parts.length >= 2) {
@@ -137,17 +173,33 @@ export function parseFen(fen: string): Position {
   let fullmove = 1;
   if (parts.length >= 5) {
     halfmove = Number(parts[4]);
-    if (!Number.isInteger(halfmove) || halfmove < 0) {
+    if (!Number.isInteger(halfmove) || halfmove < 0 || halfmove > 1000) {
       throw new FenError('FEN 未吃子計數不是非負整數');
     }
   }
   if (parts.length >= 6) {
     fullmove = Number(parts[5]);
-    if (!Number.isInteger(fullmove) || fullmove < 1) {
+    if (!Number.isInteger(fullmove) || fullmove < 1 || fullmove > 10000) {
       throw new FenError('FEN 回合數不是正整數');
     }
   }
-  return { board, side, halfmove, fullmove };
+  const pos: Position = { board, side, halfmove, fullmove };
+  // 可對弈驗證（函式宣告在下方，呼叫時已定義）
+  for (const color of ['red', 'black'] as Color[]) {
+    const king = kingIndex(pos, color);
+    if (!inPalace(color, fileOf(king), rankOf(king))) {
+      throw new FenError(
+        color === 'red' ? 'FEN 紅帥不在九宮內' : 'FEN 黑將不在九宮內',
+      );
+    }
+  }
+  if (generalsFacing(pos)) {
+    throw new FenError('FEN 將帥照面，不是可對弈局面');
+  }
+  if (isInCheck(pos, opponent(side))) {
+    throw new FenError('FEN 非行棋方正被將軍，不是可對弈局面');
+  }
+  return pos;
 }
 
 /** 自寫 FEN 匯出（上游引擎匯出損壞，不採用） */
@@ -366,6 +418,9 @@ export function applyMove(pos: Position, move: Move): Position {
   const piece = pos.board[from];
   if (!piece) throw new Error(`著法 ${move} 起點沒有棋子`);
   const captured = pos.board[to];
+  if (captured && captured.type === 'K') {
+    throw new Error('不能直接吃掉將帥');
+  }
   const board = pos.board.slice();
   board[to] = piece;
   board[from] = null;
@@ -386,6 +441,7 @@ export function legalMoves(pos: Position): Move[] {
     for (const to of pseudoTargets(pos, from)) {
       const target = pos.board[to];
       if (target && target.color === pos.side) continue;
+      if (target && target.type === 'K') continue; // 禁止直接吃將帥
       const next = applyMove(pos, makeMoveString(from, to));
       if (!isInCheck(next, pos.side)) result.push(makeMoveString(from, to));
     }

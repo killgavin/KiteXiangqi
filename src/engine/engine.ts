@@ -4,6 +4,22 @@
 import { Engine } from './vendor/wukong.js';
 import type { Move } from '../core/board.js';
 
+/**
+ * 上游原始分數換算為厘兵（兵 = 100）。
+ * 上游子力權重：兵 30、士相 120、馬 270、炮 285、車 600，
+ * 故乘以 100/30。將殺分數（原始絕對值 >= 48000）獨立映射到
+ * ±(100000 - 距將殺步數)，保留快慢將殺排序，不與子力分數混算。
+ */
+export const MATE_SCORE_CP = 100000;
+
+export function convertScore(rawScore: number): number {
+  if (Math.abs(rawScore) >= 48000) {
+    const distance = 49000 - Math.abs(rawScore);
+    return Math.sign(rawScore) * (MATE_SCORE_CP - distance);
+  }
+  return Math.round((rawScore * 100) / 30);
+}
+
 export interface SearchResult {
   bestMove: Move;
   /** 行棋方視角分數（厘兵）；接近 ±49000 為將殺分數 */
@@ -70,10 +86,13 @@ export class XiangqiEngine {
   search(fen: string, options: SearchOptions): SearchResult {
     this.prepare(fen, options.timeMs);
     const result = this.engine.search(options.depth);
+    const bestMove = this.engine.moveToString(result.bestMove);
+    const pv = result.pv.map((m) => this.engine.moveToString(m));
     return {
-      bestMove: this.engine.moveToString(result.bestMove),
-      score: result.score,
-      pv: result.pv.map((m) => this.engine.moveToString(m)),
+      bestMove,
+      score: convertScore(result.score),
+      // PV 必須與最佳步來自同一次完整搜尋；不一致時省略 PV
+      pv: pv[0] === bestMove ? pv : [],
       depth: result.depth,
       nodes: result.nodes,
     };
@@ -84,6 +103,9 @@ export class XiangqiEngine {
     this.prepare(fen, timeMs);
     return this.engine
       .searchCandidates(depth)
-      .map((c) => ({ move: this.engine.moveToString(c.move), score: c.score }));
+      .map((c) => ({
+        move: this.engine.moveToString(c.move),
+        score: convertScore(c.score),
+      }));
   }
 }

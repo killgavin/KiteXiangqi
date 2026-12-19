@@ -18,6 +18,10 @@
   1. searchPosition() returns { bestMove, score, pv, depth, nodes }
      instead of only the best move integer; console info output removed.
   2. Added searchCandidates(depth): root move scores for difficulty sampling.
+     Iterative deepening per layer; on timeout the last complete layer is
+     returned (never a partial candidate set), with a static-eval layer as
+     fallback. searchPosition() likewise falls back to a legal move when
+     no iteration completed.
   3. ES module export added; implicit globals declared and upstream
      GUI-only branches removed so the file runs in strict mode.
   No other changes to move generation, evaluation or search logic.
@@ -1608,34 +1612,68 @@ var Engine = function() {
       }
 
       let bestMove = (timing.stopped == 1) ? lastBestMove: pvTable[0];
-      // KiteXiangqi patch: return score/PV/depth/nodes with best move
+      // KiteXiangqi patch: no completed iteration (very short time budget)
+      // -> fall back to the first legal move instead of a stale PV entry
+      if (completedDepth == 0) {
+        let legal = generateLegalMoves();
+        bestMove = legal.length ? legal[0].move : 0;
+        completedPv = bestMove ? [bestMove] : [];
+        completedScore = 0;
+      }
+      // KiteXiangqi patch: return score/PV/depth/nodes with best move;
+      // PV always comes from the same completed iteration as bestMove
       return {
         bestMove: bestMove,
         score: completedScore,
-        pv: completedPv.length ? completedPv : (bestMove ? [bestMove] : []),
+        pv: (completedPv.length && completedPv[0] == bestMove)
+          ? completedPv : (bestMove ? [bestMove] : []),
         depth: completedDepth,
         nodes: nodes
       };
     }
 
     // KiteXiangqi patch: root candidate moves with scores,
-    // for difficulty sampling (choose within an allowed score drop)
+    // for difficulty sampling (choose within an allowed score drop).
+    // Iterative deepening layer by layer: a layer interrupted by timeout
+    // is discarded whole, so the returned set is always complete for its
+    // depth (partial sets would bias move choice toward searched moves).
     function searchCandidates(depth) {
       clearSearch();
-      let candidates = [];
       let moveList = generateLegalMoves();
+      let completed = null;
 
-      for (let count = 0; count < moveList.length; count++) {
-        let move = moveList[count].move;
-        if (makeMove(move) == 0) continue;
-        let score = -negamax(-INFINITY, INFINITY, depth - 1, DO_NULL);
-        takeBack();
+      for (let currentDepth = 1; currentDepth <= depth; currentDepth++) {
+        let layer = [];
+        for (let count = 0; count < moveList.length; count++) {
+          let move = moveList[count].move;
+          if (makeMove(move) == 0) continue;
+          let score = -negamax(-INFINITY, INFINITY, currentDepth - 1, DO_NULL);
+          takeBack();
+          if (timing.stopped == 1) break;
+          layer.push({ move: move, score: score });
+        }
         if (timing.stopped == 1) break;
-        candidates.push({ move: move, score: score });
+        completed = layer;
+        // search better moves first in the next layer
+        layer.sort(function(a, b) { return b.score - a.score; });
+        moveList = layer.map(function(c) { return { move: c.move }; });
       }
 
-      candidates.sort(function(a, b) { return b.score - a.score; });
-      return candidates;
+      if (!completed) {
+        // KiteXiangqi patch: even depth 1 timed out -> complete static
+        // evaluation layer (depth 0) instead of a partial set
+        completed = [];
+        for (let count = 0; count < moveList.length; count++) {
+          let move = moveList[count].move;
+          if (makeMove(move) == 0) continue;
+          let score = -evaluate();
+          takeBack();
+          completed.push({ move: move, score: score });
+        }
+      }
+
+      completed.sort(function(a, b) { return b.score - a.score; });
+      return completed;
     }
 
 

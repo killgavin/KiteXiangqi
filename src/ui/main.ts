@@ -5,12 +5,15 @@ import {
   Color, Move, PieceType, applyMove, fileOf, indexOf, kingIndex,
   makeMoveString, moveFrom, moveTo, rankOf,
 } from '../core/board.js';
-import { Game, NO_CAPTURE_LIMIT_HALFMOVES, deserializeGame } from '../core/game.js';
+import {
+  Game, NO_CAPTURE_LIMIT_HALFMOVES, deserializeGame, parseGameJson,
+  validateHint,
+} from '../core/game.js';
 import { toChineseNotation } from '../core/notation.js';
 import { difficultyByLevel, pickCandidate } from '../core/difficulty.js';
 import { bookMoves } from '../core/opening-book.js';
 import {
-  HintStore, RequestTracker, WorkerRequest, WorkerResponse,
+  EpochGuard, HintStore, RequestTracker, WorkerRequest, WorkerResponse,
 } from './worker-protocol.js';
 
 const SAVE_KEY = 'kite-xiangqi-save-v1';
@@ -48,11 +51,12 @@ let mode: Mode = 'ai';
 let humanColor: Color = 'red';
 let difficultyLevel = 2;
 let flipped = false;
-let agreedDraw = false;
 let selected: number | null = null;
 let thinking = false;
-let generation = 0;
+/** AI 無步可走（所有候選都被裁決過濾）時提示協議和棋／悔棋，不卡死 */
+let aiNoMove = false;
 
+const epochGuard = new EpochGuard();
 const hintStore = new HintStore();
 const tracker = new RequestTracker();
 let worker: Worker | null = null;
@@ -67,7 +71,7 @@ function isHumanTurn(): boolean {
 }
 
 function gameOver(): boolean {
-  return agreedDraw || game.status().kind !== 'ongoing';
+  return game.status().kind !== 'ongoing';
 }
 
 // ---------- 存局／續局 ----------
@@ -81,7 +85,8 @@ function save(): void {
       humanColor,
       difficultyLevel,
       flipped,
-      agreedDraw,
+      // 協議和棋已納入棋局 JSON；此欄位保留供舊版存局相容
+      agreedDraw: game.agreedDraw,
     }));
   } catch {
     // localStorage 不可用時靜默略過，不影響對弈
@@ -91,7 +96,7 @@ function save(): void {
 function load(): void {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (!raw) return;
+    if (!raw || raw.length > 300000) return;
     const saved = JSON.parse(raw) as Record<string, unknown>;
     if (saved.mode === 'two' || saved.mode === 'ai') mode = saved.mode;
     if (saved.humanColor === 'red' || saved.humanColor === 'black') {
@@ -101,46 +106,69 @@ function load(): void {
       difficultyLevel = difficultyByLevel(saved.difficultyLevel).level;
     }
     flipped = saved.flipped === true;
-    agreedDraw = saved.agreedDraw === true;
     const result = deserializeGame(JSON.stringify(saved.game ?? {}));
     game = result.game;
     if (result.recovered) {
-      agreedDraw = false;
       setMessage('先前存局資料損壞，已降級為新棋局。');
+    } else if (saved.agreedDraw === true && !game.agreedDraw) {
+      game.agreeDraw(); // 舊版存局的協議和棋欄位遷移
     }
   } catch {
     game = new Game();
-    agreedDraw = false;
     setMessage('先前存局資料損壞，已降級為新棋局。');
   }
 }
 
 // ---------- Web Worker ----------
 
-function ensureWorker(): Worker {
+function ensureWorker(): Worker | null {
   if (!worker) {
-    worker = new Worker(new URL('./engine-worker.js', import.meta.url), {
-      type: 'module',
-    });
+    try {
+      worker = new Worker(new URL('./engine-worker.js', import.meta.url), {
+        type: 'module',
+      });
+    } catch {
+      worker = null;
+      return null;
+    }
     worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       if (!tracker.accept(event.data.requestId)) return; // 過期結果忽略
       const resolve = pendingResolve;
       pendingResolve = null;
       resolve?.(event.data);
     };
-    worker.onerror = () => {
+    const onWorkerFailure = () => {
+      // Worker 初始化失敗或例外：解除思考狀態、丟棄並可重建
+      if (worker) {
+        worker.terminate();
+        worker = null;
+      }
       const resolve = pendingResolve;
       pendingResolve = null;
-      resolve?.(null);
+      resolve?.({
+        requestId: tracker.pendingId,
+        kind: 'error',
+        message: '引擎 Worker 發生錯誤，已重置，請再試一次。',
+      });
     };
+    worker.onerror = onWorkerFailure;
+    worker.onmessageerror = onWorkerFailure;
   }
   return worker;
 }
 
-function cancelWorker(): void {
-  generation += 1;
+/**
+ * 統一失效入口：所有改變行棋條件的操作（模式／執子／難度切換、新局、
+ * 匯入、悔棋、協議和棋）都先呼叫此函式——epoch 遞增、取消 Worker、
+ * 解除思考狀態、清除建議步與選取。
+ */
+function invalidateConditions(): void {
+  epochGuard.invalidate();
   tracker.invalidate();
   thinking = false;
+  aiNoMove = false;
+  hintStore.clear();
+  selected = null;
   if (worker) {
     worker.terminate();
     worker = null;
@@ -168,7 +196,7 @@ function requestWorker(
       resolve(response);
     };
     pendingResolve = finish;
-    // 逾時保護：超過搜尋上限仍未回應就 terminate 重建
+    // 逾時保護：超過搜尋上限仍未回應就 terminate 重建並回報錯誤
     const timer = setTimeout(() => {
       if (worker) {
         worker.terminate();
@@ -176,9 +204,22 @@ function requestWorker(
       }
       tracker.invalidate();
       pendingResolve = null;
-      finish(null);
+      finish({
+        requestId,
+        kind: 'error',
+        message: '引擎回應逾時，Worker 已重置。',
+      });
     }, timeMs + 4000);
-    ensureWorker().postMessage(request);
+    const active = ensureWorker();
+    if (!active) {
+      finish({
+        requestId,
+        kind: 'error',
+        message: '引擎 Worker 初始化失敗，請重新整理頁面再試。',
+      });
+      return;
+    }
+    active.postMessage(request);
   });
 }
 
@@ -186,6 +227,7 @@ function requestWorker(
 
 function applyAndRender(move: Move): void {
   game.move(move);
+  aiNoMove = false;
   hintStore.clear();
   selected = null;
   save();
@@ -194,17 +236,22 @@ function applyAndRender(move: Move): void {
 
 async function maybeAiMove(): Promise<void> {
   if (mode !== 'ai' || thinking || gameOver() || isHumanTurn()) return;
-  const gen = generation;
+  const snap = epochGuard.snapshot(mode, game.sideToMove, game.moves.length);
+  const stillCurrent = () =>
+    epochGuard.isCurrent(snap, mode, game.sideToMove, game.moves.length) &&
+    mode === 'ai' &&
+    !isHumanTurn() &&
+    game.status().kind === 'ongoing';
   thinking = true;
   render();
 
-  // 開局庫優先；庫步同樣經裁決層過濾
+  // 開局庫優先（只在對弈初期，bookMoves 內含步數上限）；庫步經裁決層過濾
   const book = game.filterAiCandidates(
-    bookMoves(game.position).map((move) => ({ move, score: 0 })),
+    bookMoves(game.position, game.moves.length).map((move) => ({ move, score: 0 })),
   );
   if (book.length > 0) {
     await new Promise((r) => setTimeout(r, 300));
-    if (gen !== generation) return;
+    if (!stillCurrent()) return; // 延遲期間條件已變，丟棄庫步
     thinking = false;
     applyAndRender(book[Math.floor(Math.random() * book.length)].move);
     return;
@@ -212,23 +259,48 @@ async function maybeAiMove(): Promise<void> {
 
   const difficulty = difficultyByLevel(difficultyLevel);
   const response = await requestWorker('candidates', difficulty.depth, difficulty.timeMs);
-  if (gen !== generation) return;
+  if (!stillCurrent()) return;
   thinking = false;
 
   let move: Move | null = null;
   if (response && response.kind === 'candidates') {
     const filtered = game.filterAiCandidates(response.candidates);
     move = pickCandidate(filtered, difficulty)?.move ?? null;
+    if (!move && response.candidates.length > 0) {
+      // 所有引擎候選都被裁決過濾（例如都會長將判負）：不卡死，明確提示
+      aiNoMove = true;
+      setMessage(
+        '電腦的候選步都會被裁決判負（例如長將），無法走子。' +
+          '可按「同意和棋」結束，或悔棋續弈。',
+      );
+      render();
+      return;
+    }
   }
   if (!move) {
-    // 引擎逾時或無候選時退回裁決層合法步（已過濾判負步）
+    // 引擎逾時／錯誤或無候選時退回裁決層合法步（已過濾判負步）
     const legal = game.filterAiCandidates(
       game.legalMoves().map((m) => ({ move: m, score: 0 })),
     );
     move = legal[0]?.move ?? null;
-    if (move) setMessage('引擎回應逾時，電腦改走合法步。');
+    if (move) {
+      setMessage(
+        response && response.kind === 'error'
+          ? `${response.message}電腦改走合法步。`
+          : '引擎回應逾時，電腦改走合法步。',
+      );
+    }
   }
-  if (move && !gameOver() && !isHumanTurn()) applyAndRender(move);
+  if (!move) {
+    aiNoMove = true;
+    setMessage(
+      '電腦所有合法步都會被裁決判負（例如長將），無法走子。' +
+        '可按「同意和棋」結束，或悔棋續弈。',
+    );
+    render();
+    return;
+  }
+  if (stillCurrent()) applyAndRender(move);
   else render();
 }
 
@@ -255,44 +327,63 @@ function onSquareClick(index: number): void {
 
 async function requestHint(): Promise<void> {
   if (thinking || gameOver() || !isHumanTurn()) return;
-  const gen = generation;
+  const snap = epochGuard.snapshot(mode, game.sideToMove, game.moves.length);
+  const stillCurrent = () =>
+    epochGuard.isCurrent(snap, mode, game.sideToMove, game.moves.length) &&
+    isHumanTurn() &&
+    game.status().kind === 'ongoing';
   thinking = true;
-  hintBtn.disabled = true;
   render();
   const response = await requestWorker('hint', HINT_DEPTH, HINT_TIME_MS);
-  if (gen !== generation) return;
+  if (!stillCurrent()) return;
   thinking = false;
-  hintBtn.disabled = false;
   if (!response || response.kind !== 'hint') {
-    setMessage('建議步計算逾時，請再試一次。');
+    setMessage(
+      response && response.kind === 'error'
+        ? response.message
+        : '建議步計算逾時，請再試一次。',
+    );
     render();
     return;
   }
-  const { bestMove, pv } = response.hint;
-  if (!game.legalMoves().includes(bestMove)) {
-    setMessage('建議步已失效，請再試一次。');
+  // 建議步經裁決層過濾：不推薦長將判負步；PV 逐步驗合法，不可靠就省略
+  const validated = validateHint(game, response.hint.bestMove, response.hint.pv);
+  if (!validated) {
+    // 引擎最佳步被裁決過濾或已失效：改用候選步中最佳的合規步（無 PV）
+    thinking = true;
+    render();
+    const fallback = await requestWorker('candidates', HINT_DEPTH - 1, HINT_TIME_MS);
+    if (!stillCurrent()) return;
+    thinking = false;
+    let fallbackMove: Move | null = null;
+    if (fallback && fallback.kind === 'candidates') {
+      const filtered = game.filterAiCandidates(fallback.candidates);
+      fallbackMove = filtered[0]?.move ?? null;
+    }
+    if (!fallbackMove) {
+      setMessage('目前沒有合規的建議步（最佳步會被裁決判負），請自行判斷或悔棋。');
+      render();
+      return;
+    }
+    hintStore.set({
+      move: fallbackMove,
+      notation: toChineseNotation(game.position, fallbackMove),
+      followUp: [],
+    });
+    setMessage('引擎最佳步會被裁決判負，已改推薦次佳合規步。');
     render();
     return;
   }
   const followUp: string[] = [];
   let pos = game.position;
-  try {
-    for (const move of pv.slice(0, 4)) {
-      const notation = toChineseNotation(pos, move);
-      if (move === bestMove && followUp.length === 0 && pv[0] === bestMove) {
-        // 第一手即建議步本身，記譜另外顯示
-      } else {
-        followUp.push(notation);
-      }
-      pos = applyMove(pos, move);
-      if (followUp.length >= 3) break;
-    }
-  } catch {
-    // 後續變化記譜失敗時只顯示建議步本身
+  pos = applyMove(pos, validated.move);
+  for (const move of validated.followUpMoves) {
+    followUp.push(toChineseNotation(pos, move));
+    pos = applyMove(pos, move);
   }
   hintStore.set({
-    move: bestMove,
-    notation: toChineseNotation(game.position, bestMove),
+    move: validated.move,
+    notation: toChineseNotation(game.position, validated.move),
     followUp,
   });
   setMessage('');
@@ -497,20 +588,18 @@ function colorName(color: Color): string {
 function renderStatus(): void {
   const status = game.status();
   let text: string;
-  if (agreedDraw) {
-    text = '雙方協議和棋';
-  } else if (status.kind === 'checkmate') {
+  if (status.kind === 'checkmate') {
     text = `將死，${colorName(status.winner)}勝`;
   } else if (status.kind === 'stalemate') {
     text = `困斃，${colorName(status.winner)}勝`;
   } else if (status.kind === 'perpetual-check-loss') {
     text = `${colorName(status.loser)}長將判負，${colorName(status.winner)}勝`;
   } else if (status.kind === 'draw') {
-    text = status.reason === 'repetition'
-      ? '重複局面，判和'
-      : `連續未吃子達 ${NO_CAPTURE_LIMIT_HALFMOVES} 半步，判和（休閒規則）`;
+    text = status.reason === 'agreed' ? '雙方協議和棋' : '重複局面，判和';
   } else if (status.kind === 'needs-decision') {
-    text = `暫停裁決：${status.detail}`;
+    text = mode === 'ai'
+      ? `暫停裁決：${status.detail}。系統建議和棋，可按「同意和棋」接受，或悔棋續弈`
+      : `暫停裁決：${status.detail}`;
   } else if (thinking) {
     text = mode === 'ai' && !isHumanTurn() ? '電腦思考中…' : '計算建議步中…';
   } else {
@@ -518,11 +607,12 @@ function renderStatus(): void {
     if (status.inCheck) text += '（將軍）';
     if (mode === 'ai') text += isHumanTurn() ? '，輪到你' : '，輪到電腦';
   }
-  if (status.kind === 'ongoing' && !agreedDraw) {
-    text += `｜未吃子 ${game.position.halfmove}/${NO_CAPTURE_LIMIT_HALFMOVES} 半步`;
+  if (status.kind === 'ongoing') {
+    text += `｜未吃子 ${game.position.halfmove}/${NO_CAPTURE_LIMIT_HALFMOVES} 半步` +
+      '（達門檻觸發協議提示，不自動判和）';
   }
   statusEl.textContent = text;
-  drawBtn.hidden = !(status.kind === 'needs-decision' && !agreedDraw);
+  drawBtn.hidden = !(status.kind === 'needs-decision' || aiNoMove);
   undoBtn.disabled = game.moves.length === 0;
   hintBtn.disabled = thinking || gameOver() || !isHumanTurn();
 
@@ -560,11 +650,8 @@ function render(): void {
 // ---------- 控制項 ----------
 
 function resetGame(newGame: Game): void {
-  cancelWorker();
+  invalidateConditions();
   game = newGame;
-  agreedDraw = false;
-  selected = null;
-  hintStore.clear();
   setMessage('');
   save();
   render();
@@ -576,11 +663,8 @@ el<HTMLButtonElement>('newBtn').addEventListener('click', () => {
 });
 
 undoBtn.addEventListener('click', () => {
-  if (game.moves.length === 0) return;
-  cancelWorker();
-  agreedDraw = false;
-  hintStore.clear();
-  selected = null;
+  if (game.moves.length === 0 && !game.agreedDraw) return;
+  invalidateConditions();
   game.undo();
   if (mode === 'ai') {
     while (game.moves.length > 0 && game.sideToMove !== humanColor) game.undo();
@@ -588,6 +672,8 @@ undoBtn.addEventListener('click', () => {
   setMessage('');
   save();
   render();
+  // 玩家執黑悔棋回初始局面時輪到電腦，重新啟動 AI 避免卡局
+  void maybeAiMove();
 });
 
 el<HTMLButtonElement>('flipBtn').addEventListener('click', () => {
@@ -599,13 +685,14 @@ el<HTMLButtonElement>('flipBtn').addEventListener('click', () => {
 hintBtn.addEventListener('click', () => void requestHint());
 
 drawBtn.addEventListener('click', () => {
-  agreedDraw = true;
-  hintStore.clear();
+  invalidateConditions();
+  game.agreeDraw();
   save();
   render();
 });
 
 modeSelect.addEventListener('change', () => {
+  invalidateConditions();
   mode = modeSelect.value === 'two' ? 'two' : 'ai';
   save();
   render();
@@ -613,6 +700,7 @@ modeSelect.addEventListener('change', () => {
 });
 
 colorSelect.addEventListener('change', () => {
+  invalidateConditions();
   humanColor = colorSelect.value === 'black' ? 'black' : 'red';
   flipped = humanColor === 'black';
   save();
@@ -621,9 +709,11 @@ colorSelect.addEventListener('change', () => {
 });
 
 difficultySelect.addEventListener('change', () => {
+  invalidateConditions();
   difficultyLevel = difficultyByLevel(Number(difficultySelect.value)).level;
   save();
   render();
+  void maybeAiMove();
 });
 
 el<HTMLButtonElement>('exportFenBtn').addEventListener('click', () => {
@@ -634,6 +724,9 @@ el<HTMLButtonElement>('exportFenBtn').addEventListener('click', () => {
 
 el<HTMLButtonElement>('importFenBtn').addEventListener('click', () => {
   try {
+    if (ioText.value.length > 1000) {
+      throw new Error('FEN 輸入過長，請確認貼上的內容');
+    }
     resetGame(new Game(ioText.value.trim()));
     setMessage('已匯入 FEN 局面。');
   } catch (err) {
@@ -649,8 +742,7 @@ el<HTMLButtonElement>('exportJsonBtn').addEventListener('click', () => {
 
 el<HTMLButtonElement>('importJsonBtn').addEventListener('click', () => {
   try {
-    const parsed = JSON.parse(ioText.value) as Parameters<typeof Game.fromJson>[0];
-    resetGame(Game.fromJson(parsed));
+    resetGame(parseGameJson(ioText.value));
     setMessage('已匯入棋局 JSON。');
   } catch (err) {
     setMessage(err instanceof Error ? err.message : '棋局 JSON 匯入失敗');

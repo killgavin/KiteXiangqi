@@ -16,7 +16,7 @@
 走法生成、評估與搜尋邏輯未更動，僅以下介面層修改（檔案內以 `KiteXiangqi patch` 註解標示）：
 
 1. `searchPosition()` 回傳 `{ bestMove, score, pv, depth, nodes }`，原版只回傳最佳步整數、分數與主要推演只印在 console；console 輸出已移除。
-2. 新增 `searchCandidates(depth)`：根節點候選步與分數，供難度抽樣。
+2. 新增 `searchCandidates(depth)`：根節點候選步與分數，供難度抽樣。逐層加深搜尋，逾時丟棄未完成層、回傳上一個完整深度的候選集合（連深度 1 都逾時則回傳靜態評估的完整集合），避免部分候選造成選招偏差；`searchPosition()` 在無完整迭代時退回第一個合法步，PV 一律來自與最佳步相同的完整迭代。
 3. 新增 ES module export；補上隱含全域變數宣告（`hashKey`）、移除上游 GUI 專用分支，使檔案能在 ES module 嚴格模式（瀏覽器 Worker／Node ESM）執行。
 
 未採用上游的 GUI、棋譜／題庫資料、圖片與字體（授權未查核，不隨站散布）。

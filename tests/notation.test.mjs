@@ -22,9 +22,9 @@ test('常見開局記譜', () => {
 });
 
 test('前後炮、前後車', () => {
-  const cannons = parseFen('4k4/9/9/9/9/4C4/9/4C4/9/3K5 w - - 0 1');
-  assert.equal(toChineseNotation(cannons, 'e4e5'), '前炮進一');
-  assert.equal(toChineseNotation(cannons, 'e2e3'), '後炮進一');
+  const cannons = parseFen('4k4/9/9/9/9/3C5/9/3C5/9/3K5 w - - 0 1');
+  assert.equal(toChineseNotation(cannons, 'd4d5'), '前炮進一');
+  assert.equal(toChineseNotation(cannons, 'd2d3'), '後炮進一');
   const rooks = parseFen('4k4/9/9/9/R8/9/9/R8/9/3K5 w - - 0 1');
   assert.equal(toChineseNotation(rooks, 'a5a6'), '前車進一');
   assert.equal(toChineseNotation(rooks, 'a2b2'), '後車平八');

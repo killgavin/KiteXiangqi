@@ -39,10 +39,14 @@ test('特殊規則：兵過河、九宮', () => {
 });
 
 test('將帥照面與送將排除', () => {
-  const s = legalSet('4k4/9/9/9/4R4/9/9/9/9/4K4 w - - 0 1');
-  assert.ok(!s.has('e5a5') && s.has('e5e6'));
-  const facing = parseFen('4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1');
-  assert.equal(isInCheck(facing, 'red'), true);
+  // 兵在將帥之間，橫移露出照面不可走
+  const s = legalSet('4k4/9/9/9/4P4/9/9/9/9/4K4 w - - 0 1');
+  assert.ok(!s.has('e5d5') && !s.has('e5f5') && s.has('e5e6'));
+  // 照面局面 FEN 直接拒絕（可對弈驗證）
+  assert.throws(
+    () => parseFen('4k4/9/9/9/9/9/9/9/9/4K4 w - - 0 1'),
+    /將帥照面/,
+  );
   const inCheck = legalSet('3k5/9/9/9/9/9/9/9/9/r3K4 w - - 0 1');
   assert.deepEqual([...inCheck], ['e0e1']);
 });
@@ -51,7 +55,7 @@ test('FEN round-trip', () => {
   for (const fen of [
     START_FEN,
     'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR b - - 3 2',
-    '4k4/9/9/4R4/9/9/9/9/9/5K3 w - - 119 60',
+    '4k4/9/9/3R5/9/9/9/9/9/5K3 w - - 119 60',
     '3k5/4r4/9/4p4/9/4C4/9/9/9/5K3 b - - 0 1',
   ]) {
     assert.equal(toFen(parseFen(fen)), fen);

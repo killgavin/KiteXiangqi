@@ -79,3 +79,49 @@ export class HintStore {
     return this.hint;
   }
 }
+
+/**
+ * 行棋條件快照：AI／建議步非同步計算開始時擷取，
+ * 套用結果前與目前條件比對，任一改變即丟棄結果。
+ * epoch 在所有改變行棋條件的操作（模式／執子／難度切換、新局、
+ * 匯入、悔棋、協議和棋）時遞增。
+ */
+export interface TurnSnapshot {
+  epoch: number;
+  mode: string;
+  sideToMove: string;
+  moveCount: number;
+}
+
+export class EpochGuard {
+  private epochValue = 0;
+
+  get epoch(): number {
+    return this.epochValue;
+  }
+
+  /** 行棋條件改變時呼叫，使所有進行中的非同步結果失效 */
+  invalidate(): number {
+    this.epochValue += 1;
+    return this.epochValue;
+  }
+
+  snapshot(mode: string, sideToMove: string, moveCount: number): TurnSnapshot {
+    return { epoch: this.epochValue, mode, sideToMove, moveCount };
+  }
+
+  /** 結果套用前重驗：epoch、模式、行棋方、已走步數都必須未變 */
+  isCurrent(
+    snap: TurnSnapshot,
+    mode: string,
+    sideToMove: string,
+    moveCount: number,
+  ): boolean {
+    return (
+      snap.epoch === this.epochValue &&
+      snap.mode === mode &&
+      snap.sideToMove === sideToMove &&
+      snap.moveCount === moveCount
+    );
+  }
+}

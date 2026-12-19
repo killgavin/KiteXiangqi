@@ -17,10 +17,15 @@ execFileSync(
 
 copyFileSync(join(root, 'index.html'), join(dist, 'index.html'));
 copyFileSync(join(root, 'src', 'ui', 'styles.css'), join(dist, 'styles.css'));
+// 授權產物：MIT LICENSE 與第三方聲明隨站散布
+copyFileSync(join(root, 'src', 'engine', 'vendor', 'LICENSE'), join(dist, 'LICENSE'));
+copyFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), join(dist, 'THIRD_PARTY_NOTICES.md'));
 
 const required = [
   'index.html',
   'styles.css',
+  'LICENSE',
+  'THIRD_PARTY_NOTICES.md',
   'src/ui/main.js',
   'src/ui/engine-worker.js',
   'src/ui/worker-protocol.js',
