@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>KiteXiangqi 象棋</title>
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+<header>
+  <h1>KiteXiangqi 象棋</h1>
+  <p id="status" role="status">載入中…</p>
+</header>
+<main>
+  <section id="boardWrap" aria-label="棋盤">
+    <div id="board"></div>
+    <p id="hintText" aria-live="polite"></p>
+  </section>
+  <aside id="panel">
+    <div class="controls">
+      <label>模式
+        <select id="modeSelect">
+          <option value="ai">人機對弈</option>
+          <option value="two">雙人同裝置</option>
+        </select>
+      </label>
+      <label>執子
+        <select id="colorSelect">
+          <option value="red">執紅先行</option>
+          <option value="black">執黑後行</option>
+        </select>
+      </label>
+      <label>難度
+        <select id="difficultySelect">
+          <option value="1">1 入門</option>
+          <option value="2" selected>2 休閒</option>
+          <option value="3">3 進階</option>
+          <option value="4">4 高手</option>
+        </select>
+      </label>
+    </div>
+    <div class="controls">
+      <button id="newBtn" type="button">新局</button>
+      <button id="undoBtn" type="button">悔棋</button>
+      <button id="flipBtn" type="button">翻轉棋盤</button>
+      <button id="hintBtn" type="button">建議步</button>
+      <button id="drawBtn" type="button" hidden>同意和棋</button>
+    </div>
+    <h2>記譜</h2>
+    <ol id="notationList"></ol>
+    <h2>匯入／匯出</h2>
+    <textarea id="ioText" rows="4" placeholder="FEN 或棋局 JSON 貼在這裡"></textarea>
+    <div class="controls">
+      <button id="exportFenBtn" type="button">匯出 FEN</button>
+      <button id="importFenBtn" type="button">匯入 FEN</button>
+      <button id="exportJsonBtn" type="button">匯出棋局 JSON</button>
+      <button id="importJsonBtn" type="button">匯入棋局 JSON</button>
+    </div>
+    <p id="message" aria-live="polite"></p>
+    <details>
+      <summary>休閒規則說明</summary>
+      <p>困斃判負；單方長將判負；一般重複判和；雙方長將或疑似長捉不自動裁決，暫停提示悔棋或協議和棋；連續未吃子達 120 半步判和（門檻待查證）。難度只從容許評分落差內的候選步選，不亂下。</p>
+    </details>
+  </aside>
+</main>
+<script type="module" src="./src/ui/main.js"></script>
+</body>
+</html>

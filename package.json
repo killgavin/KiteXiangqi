@@ -1,0 +1,14 @@
+{
+  "description": "個人用中國象棋網頁程式：雙人對弈、人機對弈、開局庫與建議步",
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  },
+  "name": "kite-xiangqi",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "npm run build && node --test tests/*.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}
