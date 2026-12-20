@@ -6,8 +6,11 @@
 // 2026-12-20 試玩回饋調整：Gavin 回報新手連舊版預設休閒都過不了，
 // 改採五級：舊四級整體往後推一級（參數不變），前面新增「新手」級並設為預設，
 // 開局庫依難度限縮（見 bookMaxPly）。舊存檔難度需遷移 +1（見 migrateDifficultyLevel）。
-// 新手容許落差 600 厘兵約為馬／炮子力（900／950）的三分之二：
-// 會犯明顯錯誤給新手機會，但將殺分流維持，不會白送大子或亂下。
+// 2026-12-20 第二次試玩回饋：新手級仍有點難，再降最低兩級（其餘不變）——
+// 新手候選 8→12、容許落差 600→1000、非最佳機率 0.85→0.95；
+// 入門容許落差 250→350、非最佳機率 0.55→0.65。
+// 新手容許落差 1000 厘兵約為一隻馬／炮子力（900／950）：
+// 會偶爾送子給新手機會，但將殺分流維持，不會故意被將死或亂下。
 
 import type { Move } from './board.js';
 
@@ -29,8 +32,8 @@ export interface DifficultyLevel {
 }
 
 export const DIFFICULTY_LEVELS: DifficultyLevel[] = [
-  { level: 1, name: '新手', depth: 1, timeMs: 300, candidateCount: 8, toleranceCp: 600, nonBestProbability: 0.85, bookMaxPly: 0 },
-  { level: 2, name: '入門', depth: 2, timeMs: 500, candidateCount: 5, toleranceCp: 250, nonBestProbability: 0.55, bookMaxPly: 6 },
+  { level: 1, name: '新手', depth: 1, timeMs: 300, candidateCount: 12, toleranceCp: 1000, nonBestProbability: 0.95, bookMaxPly: 0 },
+  { level: 2, name: '入門', depth: 2, timeMs: 500, candidateCount: 5, toleranceCp: 350, nonBestProbability: 0.65, bookMaxPly: 6 },
   { level: 3, name: '休閒', depth: 3, timeMs: 1000, candidateCount: 3, toleranceCp: 100, nonBestProbability: 0.25, bookMaxPly: 12 },
   { level: 4, name: '進階', depth: 4, timeMs: 2000, candidateCount: 2, toleranceCp: 40, nonBestProbability: 0.1, bookMaxPly: 20 },
   { level: 5, name: '高手', depth: 5, timeMs: 3000, candidateCount: 1, toleranceCp: 0, nonBestProbability: 0, bookMaxPly: 20 },

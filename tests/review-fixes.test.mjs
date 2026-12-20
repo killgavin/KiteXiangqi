@@ -22,8 +22,8 @@ test('P1-1 難度表與評分尺度：兵=100、將殺獨立處理', () => {
       d.depth, d.candidateCount, d.toleranceCp, d.nonBestProbability,
     ]),
     [
-      [1, 8, 600, 0.85],
-      [2, 5, 250, 0.55],
+      [1, 12, 1000, 0.95],
+      [2, 5, 350, 0.65],
       [3, 3, 100, 0.25],
       [4, 2, 40, 0.1],
       [5, 1, 0, 0],
@@ -50,10 +50,10 @@ test('P1-1 難度表與評分尺度：兵=100、將殺獨立處理', () => {
     const picked = pickCandidate(candidates, DIFFICULTY_LEVELS[0]);
     assert.ok(isMateScore(picked.score), `抽到非將殺步 ${picked.move}`);
   }
-  // 入門容許落差 150 厘兵小於一馬（900），不會送馬
+  // 新手容許落差 1000 厘兵（約一馬炮，會偶爾送子），但落差外（-1200）永不選
   const loseKnight = [
     { move: 'a0a1', score: 0 },
-    { move: 'a0a2', score: -900 },
+    { move: 'a0a2', score: -1200 },
   ];
   for (let i = 0; i < 50; i++) {
     assert.equal(pickCandidate(loseKnight, DIFFICULTY_LEVELS[0]).move, 'a0a1');

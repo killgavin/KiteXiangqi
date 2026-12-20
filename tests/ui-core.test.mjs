@@ -16,7 +16,7 @@ test('難度抽樣只選容許落差與候選數內的步', () => {
     { move: 'a0a1', score: 100 },
     { move: 'a0a2', score: 90 },
     { move: 'a0a3', score: 60 },
-    { move: 'a0a4', score: -800 },
+    { move: 'a0a4', score: -1200 },
     { move: 'a0a5', score: 95 },
   ];
   for (const level of DIFFICULTY_LEVELS) {
