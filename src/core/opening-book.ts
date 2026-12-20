@@ -63,22 +63,30 @@ export const OPENING_BOOK: Map<string, Move[]> = buildBook();
 /** 開局庫啟用上限：已走半步數達此值後不再查庫（中後期重入局面不用庫步） */
 export const BOOK_MAX_PLY = 20;
 
-/** 查目前局面在開局庫中的候選步；不在庫內或已過初期回傳空陣列 */
-export function bookMoves(pos: Position, movesPlayed = 0): Move[] {
-  if (movesPlayed >= BOOK_MAX_PLY) return [];
+/**
+ * 查目前局面在開局庫中的候選步；不在庫內或已過上限回傳空陣列。
+ * maxPly 為難度門檻（入門 0 不用庫、休閒 6、進階／高手 BOOK_MAX_PLY）。
+ */
+export function bookMoves(
+  pos: Position,
+  movesPlayed = 0,
+  maxPly: number = BOOK_MAX_PLY,
+): Move[] {
+  if (maxPly <= 0 || movesPlayed >= maxPly) return [];
   // 同時參考 FEN 回合數：匯入的中後期局面即使本局步數少也不用庫步
   const fenPly = (pos.fullmove - 1) * 2 + (pos.side === 'black' ? 1 : 0);
-  if (fenPly >= BOOK_MAX_PLY) return [];
+  if (fenPly >= maxPly) return [];
   return OPENING_BOOK.get(bookKey(pos)) ?? [];
 }
 
-/** 從開局庫隨機選一步；不在庫內或已過初期回傳 null */
+/** 從開局庫隨機選一步；不在庫內或已過上限回傳 null */
 export function pickBookMove(
   pos: Position,
   rng: () => number = Math.random,
   movesPlayed = 0,
+  maxPly: number = BOOK_MAX_PLY,
 ): Move | null {
-  const moves = bookMoves(pos, movesPlayed);
+  const moves = bookMoves(pos, movesPlayed, maxPly);
   if (moves.length === 0) return null;
   const index = Math.min(moves.length - 1, Math.floor(rng() * moves.length));
   return moves[index];

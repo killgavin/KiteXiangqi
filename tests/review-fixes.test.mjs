@@ -22,8 +22,9 @@ test('P1-1 難度表與評分尺度：兵=100、將殺獨立處理', () => {
       d.depth, d.candidateCount, d.toleranceCp, d.nonBestProbability,
     ]),
     [
-      [2, 4, 150, 0.4],
-      [3, 3, 80, 0.25],
+      [1, 8, 600, 0.85],
+      [2, 5, 250, 0.55],
+      [3, 3, 100, 0.25],
       [4, 2, 40, 0.1],
       [5, 1, 0, 0],
     ],
@@ -39,7 +40,7 @@ test('P1-1 難度表與評分尺度：兵=100、將殺獨立處理', () => {
   assert.ok(isMateScore(convertScore(48999)));
   assert.ok(convertScore(48999) > convertScore(48990));
   assert.ok(convertScore(-48999) < convertScore(-48990));
-  // 最佳步為將殺時，入門難度也不得抽樣到非將殺步
+  // 最佳步為將殺時，新手難度也不得抽樣到非將殺步
   const candidates = [
     { move: 'a0a1', score: convertScore(48995) },
     { move: 'a0a2', score: 500 },

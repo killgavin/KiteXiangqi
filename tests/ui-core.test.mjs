@@ -16,7 +16,7 @@ test('難度抽樣只選容許落差與候選數內的步', () => {
     { move: 'a0a1', score: 100 },
     { move: 'a0a2', score: 90 },
     { move: 'a0a3', score: 60 },
-    { move: 'a0a4', score: -500 },
+    { move: 'a0a4', score: -800 },
     { move: 'a0a5', score: 95 },
   ];
   for (const level of DIFFICULTY_LEVELS) {
@@ -37,10 +37,10 @@ test('難度抽樣只選容許落差與候選數內的步', () => {
     assert.ok(['a0a1', 'a0a5'].includes(picked.move));
   }
   // 非最佳機率 0 時永遠選最佳步；空候選回傳 null
-  const strict = { ...difficultyByLevel(4), nonBestProbability: 0 };
+  const strict = { ...difficultyByLevel(5), nonBestProbability: 0 };
   assert.equal(pickCandidate(candidates, strict).move, 'a0a1');
   assert.equal(pickCandidate([], strict), null);
-  // 四級參數單調：深度遞增、容許落差與非最佳機率遞減
+  // 五級參數單調：深度遞增、容許落差與非最佳機率遞減
   for (let i = 1; i < DIFFICULTY_LEVELS.length; i++) {
     assert.ok(DIFFICULTY_LEVELS[i].depth > DIFFICULTY_LEVELS[i - 1].depth);
     assert.ok(DIFFICULTY_LEVELS[i].toleranceCp < DIFFICULTY_LEVELS[i - 1].toleranceCp);

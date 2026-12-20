@@ -10,7 +10,9 @@ import {
   validateHint,
 } from '../core/game.js';
 import { toChineseNotation } from '../core/notation.js';
-import { difficultyByLevel, pickCandidate } from '../core/difficulty.js';
+import {
+  difficultyByLevel, migrateDifficultyLevel, pickCandidate,
+} from '../core/difficulty.js';
 import { bookMoves } from '../core/opening-book.js';
 import {
   EpochGuard, HintStore, RequestTracker, WorkerRequest, WorkerResponse,
@@ -49,7 +51,7 @@ const undoBtn = el<HTMLButtonElement>('undoBtn');
 let game = new Game();
 let mode: Mode = 'ai';
 let humanColor: Color = 'red';
-let difficultyLevel = 2;
+let difficultyLevel = 1; // 預設新手（試玩回饋：新手過不了舊休閒）；已存選擇在 load() 還原（含舊四級遷移）
 let flipped = false;
 let selected: number | null = null;
 let thinking = false;
@@ -79,7 +81,7 @@ function gameOver(): boolean {
 function save(): void {
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify({
-      version: 1,
+      version: 2, // 五級難度制；舊版 version 1 的 difficultyLevel 載入時遷移 +1
       game: game.toJson(),
       mode,
       humanColor,
@@ -102,9 +104,8 @@ function load(): void {
     if (saved.humanColor === 'red' || saved.humanColor === 'black') {
       humanColor = saved.humanColor;
     }
-    if (typeof saved.difficultyLevel === 'number') {
-      difficultyLevel = difficultyByLevel(saved.difficultyLevel).level;
-    }
+    // 舊四級存檔（version 1）難度語意位移一級，遷移後存回 version 2
+    difficultyLevel = migrateDifficultyLevel(saved.difficultyLevel, saved.version);
     flipped = saved.flipped === true;
     const result = deserializeGame(JSON.stringify(saved.game ?? {}));
     game = result.game;
@@ -246,9 +247,12 @@ async function maybeAiMove(): Promise<void> {
   thinking = true;
   render();
 
-  // 開局庫優先（只在對弈初期，bookMoves 內含步數上限）；庫步經裁決層過濾
+  const difficulty = difficultyByLevel(difficultyLevel);
+  // 開局庫優先，依難度限縮（新手不用庫、入門前 6、休閒前 12、進階／高手前 20 半步）；
+  // 庫步經裁決層過濾
   const book = game.filterAiCandidates(
-    bookMoves(game.position, game.moves.length).map((move) => ({ move, score: 0 })),
+    bookMoves(game.position, game.moves.length, difficulty.bookMaxPly)
+      .map((move) => ({ move, score: 0 })),
   );
   if (book.length > 0) {
     await new Promise((r) => setTimeout(r, 300));
@@ -258,7 +262,6 @@ async function maybeAiMove(): Promise<void> {
     return;
   }
 
-  const difficulty = difficultyByLevel(difficultyLevel);
   const response = await requestWorker('candidates', difficulty.depth, difficulty.timeMs);
   if (!stillCurrent()) return;
   thinking = false;
