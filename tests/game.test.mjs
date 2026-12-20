@@ -50,12 +50,17 @@ test('單方長將判負與 AI 根步過濾', () => {
   });
 });
 
-test('無吃子達門檻觸發協議提示、不自動判和', () => {
+test('無吃子達門檻僅提示協議和棋、不暫停對弈（R2-03）', () => {
   const game = new Game('3k5/9/9/9/9/9/9/9/9/R3K4 w - - 119 60');
   const status = game.move('a0a1');
-  assert.equal(status.kind, 'needs-decision');
-  assert.equal(status.reason, 'no-capture-limit');
-  // 協議和棋可解除暫停；悔棋也可續弈
+  assert.equal(status.kind, 'ongoing');
+  assert.equal(status.noCaptureLimitReached, true);
+  // 達門檻後仍可繼續走棋，不卡住
+  assert.ok(game.legalMoves().length > 0);
+  const next = game.move('d9d8');
+  assert.equal(next.kind, 'ongoing');
+  assert.equal(next.noCaptureLimitReached, true);
+  // 同意和棋仍可用
   game.agreeDraw();
   assert.deepEqual(game.status(), { kind: 'draw', reason: 'agreed' });
   game.undo();

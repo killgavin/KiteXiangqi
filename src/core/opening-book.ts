@@ -66,6 +66,9 @@ export const BOOK_MAX_PLY = 20;
 /** 查目前局面在開局庫中的候選步；不在庫內或已過初期回傳空陣列 */
 export function bookMoves(pos: Position, movesPlayed = 0): Move[] {
   if (movesPlayed >= BOOK_MAX_PLY) return [];
+  // 同時參考 FEN 回合數：匯入的中後期局面即使本局步數少也不用庫步
+  const fenPly = (pos.fullmove - 1) * 2 + (pos.side === 'black' ? 1 : 0);
+  if (fenPly >= BOOK_MAX_PLY) return [];
   return OPENING_BOOK.get(bookKey(pos)) ?? [];
 }
 

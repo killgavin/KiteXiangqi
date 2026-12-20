@@ -2,17 +2,17 @@
 // 與搜尋引擎分離：引擎只負責搜尋，裁決一律以本層為準。
 
 import {
-  Color, Move, PieceType, Position, START_FEN, applyMove, isInCheck,
+  Color, Move, Position, START_FEN, applyMove, isInCheck,
   legalMoves, moveTo, opponent, parseFen, positionKey,
   pseudoTargets, toFen,
 } from './board.js';
 import { toChineseNotation } from './notation.js';
 
 /**
- * 連續未吃子半步門檻（休閒規則）：達到時不自動判和，
- * 改觸發 needs-decision 協議提示（悔棋或同意和棋）。
- * 門檻待查證：上游引擎搜尋內部用 120 半步；正式競賽自然限著標準尚未定案，
- * 第一版先用 120 並在介面明示為休閒規則。
+ * 連續未吃子半步門檻（休閒規則）：達到時只顯示協議和棋提示
+ * （可按同意和棋），不自動判和、也不暫停對弈，仍可繼續走棋。
+ * 門檻待查證：正式競賽自然限著標準尚未定案，第一版先用 120
+ * 並在介面明示為休閒規則、僅提示不裁決。
  */
 export const NO_CAPTURE_LIMIT_HALFMOVES = 120;
 
@@ -20,14 +20,19 @@ export const NO_CAPTURE_LIMIT_HALFMOVES = 120;
 export const REPETITION_LIMIT = 3;
 
 export type GameStatus =
-  | { kind: 'ongoing'; inCheck: boolean }
+  | {
+      kind: 'ongoing';
+      inCheck: boolean;
+      /** 連續未吃子達門檻：僅提示可協議和棋，不暫停、不裁決 */
+      noCaptureLimitReached: boolean;
+    }
   | { kind: 'checkmate'; winner: Color }
   | { kind: 'stalemate'; winner: Color }
   | { kind: 'draw'; reason: 'repetition' | 'agreed' }
   | { kind: 'perpetual-check-loss'; loser: Color; winner: Color }
   | {
       kind: 'needs-decision';
-      reason: 'complex-repetition' | 'no-capture-limit';
+      reason: 'complex-repetition';
       detail: string;
     };
 
@@ -123,21 +128,17 @@ export class Game {
         ? { kind: 'checkmate', winner: opponent(pos.side) }
         : { kind: 'stalemate', winner: opponent(pos.side) };
     }
-    // 重複裁決優先於自然限著：明確長將判負／明確一般重複判和先行
     const repetition = this.repetitionStatus();
     if (repetition && repetition.kind !== 'needs-decision') return repetition;
     if (this.agreedDrawFlag) return { kind: 'draw', reason: 'agreed' };
     if (repetition) return repetition;
-    if (pos.halfmove >= NO_CAPTURE_LIMIT_HALFMOVES) {
-      return {
-        kind: 'needs-decision',
-        reason: 'no-capture-limit',
-        detail:
-          `連續未吃子達 ${pos.halfmove} 半步（休閒規則門檻 ${NO_CAPTURE_LIMIT_HALFMOVES} 半步，` +
-          '門檻待查證），不自動判和，請悔棋或協議和棋',
-      };
-    }
-    return { kind: 'ongoing', inCheck: isInCheck(pos, pos.side) };
+    // 自然限著門檻僅提示協議和棋，不進 needs-decision 暫停：
+    // 悔棋改走仍會達門檻，強制暫停會卡住對弈（R2-03）。
+    return {
+      kind: 'ongoing',
+      inCheck: isInCheck(pos, pos.side),
+      noCaptureLimitReached: pos.halfmove >= NO_CAPTURE_LIMIT_HALFMOVES,
+    };
   }
 
   /**
@@ -159,15 +160,46 @@ export class Game {
     const cycleStart = occurrences[0];
     // 循環內的著法 index：moves[cycleStart] 起，走後局面為 positions[i + 1]
     const checkBySide: Record<Color, boolean[]> = { red: [], black: [] };
-    const attackedBySide: Record<Color, Map<number, PieceType>[]> = {
+    // 每步走後，該方全部棋子對對方棋子的攻擊關係（被攻子 id → 攻擊者 id 集合）。
+    // 只看移動棋子會漏掉間接攻擊：移動棋子讓開／擋住路線，使未移動的
+    // 車炮交替攻擊同一子（R2-02），故須看全盤攻擊關係的變化。
+    const attackedBySide: Record<Color, Map<number, Set<number>>[]> = {
+      red: [],
+      black: [],
+    };
+    // 每步因該步而新增／消失攻擊關係的被攻子（與走前比較）
+    const changedBySide: Record<Color, Set<number>[]> = { red: [], black: [] };
+    // 每步移動棋子本身攻擊的對方棋子
+    const movedAttackBySide: Record<Color, Set<number>[]> = {
       red: [],
       black: [],
     };
     for (let i = cycleStart; i < this.moves.length; i++) {
       const mover = this.positions[i].side;
+      const before = this.positions[i];
       const after = this.positions[i + 1];
       checkBySide[mover].push(isInCheck(after, after.side));
-      attackedBySide[mover].push(this.attackedPieces(after, moveTo(this.moves[i])));
+      const beforeMap = this.attackRelations(before, mover);
+      const afterMap = this.attackRelations(after, mover);
+      attackedBySide[mover].push(afterMap);
+      const changed = new Set<number>();
+      for (const id of new Set([...beforeMap.keys(), ...afterMap.keys()])) {
+        const b = beforeMap.get(id);
+        const a = afterMap.get(id);
+        const same =
+          b !== undefined && a !== undefined &&
+          b.size === a.size && [...b].every((x) => a.has(x));
+        if (!same) changed.add(id);
+      }
+      changedBySide[mover].push(changed);
+      const movedPiece = after.board[moveTo(this.moves[i])];
+      const movedAttacks = new Set<number>();
+      if (movedPiece) {
+        for (const [victimId, attackers] of afterMap) {
+          if (attackers.has(movedPiece.id)) movedAttacks.add(victimId);
+        }
+      }
+      movedAttackBySide[mover].push(movedAttacks);
     }
     const allCheck = (color: Color) =>
       checkBySide[color].length > 0 && checkBySide[color].every(Boolean);
@@ -190,16 +222,39 @@ export class Game {
           '休閒規則不自動裁決，請悔棋或協議和棋',
       };
     }
-    // 疑似長捉（保守偵測）：一方在循環中每一步都攻擊同一個對方棋子。
-    // 不要求該子無保護或價值高低——無法可靠分類就暫停，不直接判和。
+    // 疑似長捉（保守偵測，含間接攻擊）：能確定是普通重複才自動判和，
+    // 無法可靠分類就暫停（寧可暫停），不做正式長捉裁判。不要求被捉子
+    // 無保護或價值高低。判定疑似的條件（同一被攻子）：
+    // - 攻擊關係因該方著法反覆新增／消失（>= 2 步）：含移動棋子讓開或
+    //   擋住路線、使未移動棋子交替攻擊的間接長捉；或
+    // - 該子在該方每步走後都被攻擊，且移動棋子本身反覆攻擊它（直接長捉）。
+    // 全程不變的靜態攻擊（與循環著法無關）不算疑似，避免普通重複誤判暫停。
     const repeatedAttack = (color: Color) => {
       const maps = attackedBySide[color];
       if (maps.length === 0) return false;
+      const changedCount = new Map<number, number>();
+      for (const changed of changedBySide[color]) {
+        for (const id of changed) {
+          changedCount.set(id, (changedCount.get(id) ?? 0) + 1);
+        }
+      }
+      for (const count of changedCount.values()) {
+        if (count >= 2) return true;
+      }
       let common = new Set(maps[0].keys());
       for (const map of maps.slice(1)) {
         common = new Set([...common].filter((id) => map.has(id)));
       }
-      return common.size > 0;
+      const movedCount = new Map<number, number>();
+      for (const attacks of movedAttackBySide[color]) {
+        for (const id of attacks) {
+          movedCount.set(id, (movedCount.get(id) ?? 0) + 1);
+        }
+      }
+      for (const id of common) {
+        if ((movedCount.get(id) ?? 0) >= 2) return true;
+      }
+      return false;
     };
     if (repeatedAttack('red') || repeatedAttack('black')) {
       return {
@@ -213,17 +268,27 @@ export class Game {
   }
 
   /**
-   * 走子後，落在 to 格的棋子所攻擊的對方棋子（id → 兵種，不含將帥）。
-   * 保守偵測：被捉子即使有保護也計入，無法可靠分類時交 needs-decision。
+   * 某方全部棋子對對方棋子的攻擊關係（被攻子 id → 攻擊者 id 集合，
+   * 不含將帥）。保守偵測：被捉子即使有保護也計入。
    */
-  private attackedPieces(pos: Position, from: number): Map<number, PieceType> {
-    const result = new Map<number, PieceType>();
-    const piece = pos.board[from];
-    if (!piece) return result;
-    for (const target of pseudoTargets(pos, from)) {
-      const victim = pos.board[target];
-      if (!victim || victim.color === piece.color || victim.type === 'K') continue;
-      result.set(victim.id, victim.type);
+  private attackRelations(
+    pos: Position,
+    color: Color,
+  ): Map<number, Set<number>> {
+    const result = new Map<number, Set<number>>();
+    for (let from = 0; from < 90; from++) {
+      const piece = pos.board[from];
+      if (!piece || piece.color !== color) continue;
+      for (const target of pseudoTargets(pos, from)) {
+        const victim = pos.board[target];
+        if (!victim || victim.color === color || victim.type === 'K') continue;
+        let attackers = result.get(victim.id);
+        if (!attackers) {
+          attackers = new Set();
+          result.set(victim.id, attackers);
+        }
+        attackers.add(piece.id);
+      }
     }
     return result;
   }
@@ -367,7 +432,7 @@ export interface ValidatedHint {
 /**
  * 建議步裁決驗證：最佳步必須合法且經裁決層過濾（不推薦長將判負步），
  * 否則回傳 null 由呼叫端改選或提示。PV 必須與最佳步同一搜尋結果
- * （pv[0] === bestMove）且逐步合法，否則省略 PV 只給建議步本身。
+ * （pv[0] === bestMove）且逐步合法並經歷史裁決，否則省略 PV 只給建議步本身。
  */
 export function validateHint(
   game: Game,
@@ -379,14 +444,17 @@ export function validateHint(
   if (!Array.isArray(pv) || pv[0] !== bestMove) {
     return { move: bestMove, followUpMoves: [] };
   }
+  // PV 逐步經裁決層執行（clone 棋局含完整歷史）：遇非 ongoing
+  // （判和／判負／暫停裁決）即停止，不顯示終局之後的步（R2-04）。
   const followUpMoves: Move[] = [];
-  let pos = game.position;
+  const trial = game.clone();
   for (const move of pv.slice(0, 4)) {
-    if (typeof move !== 'string' || !legalMoves(pos).includes(move)) {
+    if (typeof move !== 'string' || !trial.legalMoves().includes(move)) {
       return { move: bestMove, followUpMoves: [] };
     }
-    pos = applyMove(pos, move);
+    const status = trial.move(move);
     if (move !== bestMove) followUpMoves.push(move);
+    if (status.kind !== 'ongoing') break;
     if (followUpMoves.length >= 3) break;
   }
   return { move: bestMove, followUpMoves };

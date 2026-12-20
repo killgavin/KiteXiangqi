@@ -24,6 +24,10 @@
      no iteration completed.
   3. ES module export added; implicit globals declared and upstream
      GUI-only branches removed so the file runs in strict mode.
+  4. Upstream internal sixty-move draw shortcut (sixty >= 120 returns 0)
+     disabled: the no-capture threshold is only a draw-offer hint in
+     KiteXiangqi, never an adjudication, so search must not treat the
+     position as drawn. Repetition penalty is unchanged.
   No other changes to move generation, evaluation or search logic.
 */
 
@@ -1400,7 +1404,8 @@ var Engine = function() {
         if (timing.stopped == 1) return 0;
       }
 
-      if (sixty >= 120) return 0;
+      // KiteXiangqi patch: upstream sixty >= 120 draw shortcut disabled
+      // (threshold is a hint only, not adjudication; see notices)
       if ((searchPly && isRepetition())) return -MATERIAL_WEIGHTS[RED_CANNON];
       if (depth == 0) { nodes++; return quiescence(alpha, beta); }
       
@@ -1550,7 +1555,6 @@ var Engine = function() {
     function searchPosition(depth) {
       let start = Date.now();
       let score = 0;
-      let lastBestMove = 0;
       // KiteXiangqi patch: last fully completed iteration result
       let completedScore = 0;
       let completedPv = [];
@@ -1560,7 +1564,6 @@ var Engine = function() {
 
       // iterative deepening
       for (let currentDepth = 1; currentDepth <= depth; currentDepth++) {
-        lastBestMove = pvTable[0];
         followPv = 1;
         score = negamax(-INFINITY, INFINITY, currentDepth, DO_NULL);
         
@@ -1611,22 +1614,24 @@ var Engine = function() {
         if (info.includes('mate') || info.includes('-49000')) break;
       }
 
-      let bestMove = (timing.stopped == 1) ? lastBestMove: pvTable[0];
+      // KiteXiangqi patch: best move, score, PV and depth always come
+      // from the same last fully completed iteration. On timeout the
+      // partial iteration in pvTable is discarded whole, never mixed
+      // with the completed iteration's score/depth.
+      let bestMove = completedPv.length ? completedPv[0] : 0;
       // KiteXiangqi patch: no completed iteration (very short time budget)
       // -> fall back to the first legal move instead of a stale PV entry
-      if (completedDepth == 0) {
+      if (!bestMove) {
         let legal = generateLegalMoves();
         bestMove = legal.length ? legal[0].move : 0;
         completedPv = bestMove ? [bestMove] : [];
         completedScore = 0;
+        completedDepth = 0;
       }
-      // KiteXiangqi patch: return score/PV/depth/nodes with best move;
-      // PV always comes from the same completed iteration as bestMove
       return {
         bestMove: bestMove,
         score: completedScore,
-        pv: (completedPv.length && completedPv[0] == bestMove)
-          ? completedPv : (bestMove ? [bestMove] : []),
+        pv: completedPv,
         depth: completedDepth,
         nodes: nodes
       };

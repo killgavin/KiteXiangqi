@@ -131,18 +131,19 @@ function ensureWorker(): Worker | null {
       worker = null;
       return null;
     }
+    const self = worker;
     worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
+      if (worker !== self) return; // 已被 terminate 重建的舊實例，忽略
       if (!tracker.accept(event.data.requestId)) return; // 過期結果忽略
       const resolve = pendingResolve;
       pendingResolve = null;
       resolve?.(event.data);
     };
     const onWorkerFailure = () => {
+      if (worker !== self) return; // 舊實例的錯誤不影響新實例與進行中請求
       // Worker 初始化失敗或例外：解除思考狀態、丟棄並可重建
-      if (worker) {
-        worker.terminate();
-        worker = null;
-      }
+      worker.terminate();
+      worker = null;
       const resolve = pendingResolve;
       pendingResolve = null;
       resolve?.({
@@ -607,12 +608,17 @@ function renderStatus(): void {
     if (status.inCheck) text += '（將軍）';
     if (mode === 'ai') text += isHumanTurn() ? '，輪到你' : '，輪到電腦';
   }
+  // 自然限著達門檻僅提示協議和棋，不暫停對弈（R2-03）
+  const noCaptureHint =
+    status.kind === 'ongoing' && status.noCaptureLimitReached;
   if (status.kind === 'ongoing') {
     text += `｜未吃子 ${game.position.halfmove}/${NO_CAPTURE_LIMIT_HALFMOVES} 半步` +
-      '（達門檻觸發協議提示，不自動判和）';
+      (noCaptureHint
+        ? '（已達門檻，僅提示可協議和棋、不裁決，可繼續走棋；門檻待查證）'
+        : '（達門檻僅提示協議和棋，不自動判和）');
   }
   statusEl.textContent = text;
-  drawBtn.hidden = !(status.kind === 'needs-decision' || aiNoMove);
+  drawBtn.hidden = !(status.kind === 'needs-decision' || aiNoMove || noCaptureHint);
   undoBtn.disabled = game.moves.length === 0;
   hintBtn.disabled = thinking || gameOver() || !isHumanTurn();
 
