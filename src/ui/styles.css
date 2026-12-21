@@ -41,7 +41,14 @@ main {
   user-select: none;
   -webkit-user-select: none;
 }
-#hintText { min-height: 1.5em; font-weight: 600; color: #1d5c38; }
+.quick-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+.quick-actions button { flex: 1 1 0; font-weight: 700; }
+#hintBtn { background: var(--accent); border-color: var(--accent); color: #fff; }
+#hintText { min-height: 1.5em; margin: 0.4rem 0 0; font-weight: 600; color: #1d5c38; }
 #panel {
   flex: 1 1 280px;
   max-width: 420px;

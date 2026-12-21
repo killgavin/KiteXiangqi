@@ -23,6 +23,10 @@
 <main>
   <section id="boardWrap" aria-label="棋盤">
     <div id="board"></div>
+    <div class="quick-actions">
+      <button id="hintBtn" type="button">建議步</button>
+      <button id="undoBtn" type="button">悔棋</button>
+    </div>
     <p id="hintText" aria-live="polite"></p>
   </section>
   <aside id="panel">
@@ -57,9 +61,7 @@
     </div>
     <div class="controls">
       <button id="newBtn" type="button">新局</button>
-      <button id="undoBtn" type="button">悔棋</button>
       <button id="flipBtn" type="button">翻轉棋盤</button>
-      <button id="hintBtn" type="button">建議步</button>
       <button id="drawBtn" type="button" hidden>同意和棋</button>
       <button id="installBtn" type="button" hidden>安裝到主畫面</button>
       <label><input id="allowHintCheckbox" type="checkbox"> 雙人允許建議步（開局前決定）</label>
