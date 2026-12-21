@@ -24,12 +24,17 @@ test('電腦走子滑動動畫：狀態先套用、只移動圖層、可取消�
   assert.match(main, /animating\?\.id !== current\.id/); // 過期回呼防護
 });
 
-test('父子共用：使用者預設分開記難度、雙人建議步開局前決定', () => {
+test('父子共用：使用者預設分開記難度、教學模式取代建議步開關', () => {
   assert.match(html, /id="profileSelect"/);
   assert.match(html, /爸爸/);
   assert.match(html, /兒子/);
-  assert.match(html, /id="allowHintCheckbox"/);
+  assert.match(html, /id="teachingCheckbox"/);
+  assert.doesNotMatch(html, /allowHintCheckbox/);
   assert.match(main, /difficultyByProfile\[profile\] = difficultyLevel/);
-  assert.match(main, /allowHintCheckbox\.disabled = mode !== 'two' \|\| game\.moves\.length > 0/);
+  assert.match(main, /teachingCheckbox\.disabled = mode === 'two' && game\.moves\.length > 0/);
   assert.match(main, /切換模式已重新開局/);
+  // 固定五格按鈕槽位
+  for (const id of ['hintBtn', 'confirmTrialBtn', 'retryTrialBtn', 'cancelHintBtn', 'undoBtn']) {
+    assert.match(html, new RegExp(`id="${id}"`));
+  }
 });

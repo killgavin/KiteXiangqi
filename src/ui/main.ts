@@ -3,7 +3,7 @@
 
 import {
   Color, Move, PieceType, applyMove, fileOf, indexOf, kingIndex,
-  makeMoveString, moveFrom, moveTo, rankOf,
+  makeMoveString, moveFrom, moveTo, rankOf, toFen,
 } from '../core/board.js';
 import {
   Game, NO_CAPTURE_LIMIT_HALFMOVES, deserializeGame, parseGameJson,
@@ -17,10 +17,15 @@ import { bookMoves } from '../core/opening-book.js';
 import {
   EpochGuard, HintStore, RequestTracker, WorkerRequest, WorkerResponse,
 } from './worker-protocol.js';
+import {
+  Danger, TeachingCandidate, TeachingStage, TrialLimiter, chooseResponseArrow,
+  destinationAction, detectDangers, evaluateTrial, selectCandidates,
+  teachingStageText,
+} from '../core/teaching.js';
 
 const SAVE_KEY = 'kite-xiangqi-save-v1';
-const HINT_DEPTH = 6;
-const HINT_TIME_MS = 1500;
+const HINT_DEPTH = 5;
+const HINT_TIME_MS = 700;
 
 type Mode = 'two' | 'ai';
 
@@ -48,12 +53,19 @@ const drawBtn = el<HTMLButtonElement>('drawBtn');
 const hintBtn = el<HTMLButtonElement>('hintBtn');
 const undoBtn = el<HTMLButtonElement>('undoBtn');
 const profileSelect = el<HTMLSelectElement>('profileSelect');
-const allowHintCheckbox = el<HTMLInputElement>('allowHintCheckbox');
+const teachingCheckbox = el<HTMLInputElement>('teachingCheckbox');
+const teachingLabel = el<HTMLSpanElement>('teachingLabel');
+const teachingStageEl = el<HTMLSpanElement>('teachingStage');
+const confirmTrialBtn = el<HTMLButtonElement>('confirmTrialBtn');
+const retryTrialBtn = el<HTMLButtonElement>('retryTrialBtn');
+const cancelHintBtn = el<HTMLButtonElement>('cancelHintBtn');
 
 let game = new Game();
 let mode: Mode = 'ai';
 let humanColor: Color = 'red';
 let difficultyLevel = 1; // 預設新手（試玩回饋：新手過不了舊休閒）；已存選擇在 load() 還原（含舊四級遷移）
+/** 進行中棋局實際使用的難度；中途調整另一人設定只存下一局偏好、不改本局 */
+let gameDifficultyLevel = 1;
 let flipped = false;
 let selected: number | null = null;
 let thinking = false;
@@ -63,8 +75,56 @@ let aiNoMove = false;
 type Profile = 'dad' | 'son';
 let profile: Profile = 'dad';
 const difficultyByProfile: Record<Profile, number> = { dad: 1, son: 1 };
-/** 雙人建議步開關：預設關閉，開局前決定、開局後鎖定（朋友對弈公平） */
-let allowHintTwo = false;
+/** 教學模式開／關（獨立於難度、不分父子）：人機預設開可中途改；
+ * 雙人預設關、開局前決定並鎖定；兩模式各記一份偏好 */
+let teachingAi = true;
+let teachingTwo = false;
+let gameTeachingTwo = false;
+
+function teachingOn(): boolean {
+  return mode === 'ai' ? teachingAi : gameTeachingTwo;
+}
+
+interface TeachState {
+  stage: TeachingStage;
+  candidates: TeachingCandidate[];
+  trialMove: Move | null;
+  returnStage: TeachingStage;
+  responseArrow: Move | null;
+  responseText: string;
+  trialArrow: boolean;
+}
+const teach: TeachState = {
+  stage: 'idle', candidates: [], trialMove: null, returnStage: 'candidates',
+  responseArrow: null, responseText: '', trialArrow: false,
+};
+const trialLimiter = new TrialLimiter();
+let dangersCache: { key: string; value: Danger[] } = { key: '', value: [] };
+let dangerFlashKey = '';
+
+function clearTeach(): void {
+  teach.stage = 'idle';
+  teach.candidates = [];
+  teach.trialMove = null;
+  teach.responseArrow = null;
+  teach.responseText = '';
+  teach.trialArrow = false;
+  hintStore.clear();
+}
+
+function positionId(): string {
+  return `${game.moves.length}|${game.currentFen()}`;
+}
+
+function currentDangers(): Danger[] {
+  if (!teachingOn() || thinking || animating || teach.stage === 'trial' ||
+      !isHumanTurn() || gameOver()) return [];
+  const key = positionId();
+  if (dangersCache.key !== key) {
+    dangersCache = { key, value: detectDangers(game.position, game.sideToMove, Infinity) };
+  }
+  return dangersCache.value.slice(0, 2);
+}
 /** 電腦走子滑動動畫（純視覺，狀態已先套用）；id 防過期回呼 */
 interface MoveAnimation {
   id: number;
@@ -83,7 +143,7 @@ function cancelAnimation(): void {
 }
 
 function hintAllowed(): boolean {
-  return mode === 'ai' || allowHintTwo;
+  return teachingOn();
 }
 
 const epochGuard = new EpochGuard();
@@ -116,7 +176,10 @@ function save(): void {
       difficultyLevel,
       profile,
       difficultyByProfile,
-      allowHintTwo,
+      gameDifficultyLevel,
+      teachingAi,
+      teachingTwo,
+      gameTeachingTwo,
       flipped,
       // 協議和棋已納入棋局 JSON；此欄位保留供舊版存局相容
       agreedDraw: game.agreedDraw,
@@ -146,7 +209,15 @@ function load(): void {
     } else {
       difficultyByProfile[profile] = difficultyLevel;
     }
-    allowHintTwo = saved.allowHintTwo === true;
+    // 教學設定遷移：舊 allowHintTwo 視為雙人教學偏好
+    teachingAi = saved.teachingAi !== false;
+    teachingTwo = saved.teachingTwo === true || saved.allowHintTwo === true;
+    gameTeachingTwo = typeof saved.gameTeachingTwo === 'boolean'
+      ? saved.gameTeachingTwo
+      : teachingTwo;
+    gameDifficultyLevel = typeof saved.gameDifficultyLevel === 'number'
+      ? difficultyByLevel(saved.gameDifficultyLevel).level
+      : difficultyLevel;
     flipped = saved.flipped === true;
     const result = deserializeGame(JSON.stringify(saved.game ?? {}));
     game = result.game;
@@ -207,6 +278,7 @@ function ensureWorker(): Worker | null {
  */
 function invalidateConditions(): void {
   cancelAnimation();
+  clearTeach();
   epochGuard.invalidate();
   tracker.invalidate();
   thinking = false;
@@ -226,10 +298,11 @@ function requestWorker(
   kind: WorkerRequest['kind'],
   depth: number,
   timeMs: number,
+  fen: string = game.currentFen(),
 ): Promise<WorkerResponse | null> {
   const requestId = tracker.next();
   const request: WorkerRequest = {
-    requestId, kind, fen: game.currentFen(), depth, timeMs,
+    requestId, kind, fen, depth, timeMs,
   };
   return new Promise((resolve) => {
     let settled = false;
@@ -274,7 +347,7 @@ function applyAndRender(move: Move, animate = false): void {
   const captured = game.position.board[moveTo(move)];
   game.move(move);
   aiNoMove = false;
-  hintStore.clear();
+  clearTeach();
   selected = null;
   const reducedMotion =
     typeof window !== 'undefined' &&
@@ -298,7 +371,7 @@ async function maybeAiMove(): Promise<void> {
   thinking = true;
   render();
 
-  const difficulty = difficultyByLevel(difficultyLevel);
+  const difficulty = difficultyByLevel(gameDifficultyLevel);
   // 開局庫優先，依難度限縮（新手不用庫、入門前 6、休閒前 12、進階／高手前 20 半步）；
   // 庫步經裁決層過濾
   const book = game.filterAiCandidates(
@@ -365,8 +438,13 @@ function onSquareClick(index: number): void {
   if (selected !== null) {
     const move = makeMoveString(selected, index);
     if (game.legalMoves().includes(move)) {
-      applyAndRender(move);
-      void maybeAiMove();
+      // 提示流程內點目的地＝試走預覽；額度耗盡後直接走子（紅點）
+      if (destinationAction(teach.stage, trialLimiter, positionId()) === 'trial') {
+        startTrial(move);
+      } else {
+        applyAndRender(move);
+        void maybeAiMove();
+      }
       return;
     }
   }
@@ -378,10 +456,70 @@ function onSquareClick(index: number): void {
   render();
 }
 
+/** 試走預覽：不正式走子；觸發條件成立時請引擎給對手回應箭頭 */
+function startTrial(move: Move): void {
+  const evaluation = evaluateTrial(game.position, move);
+  if (!evaluation) return;
+  const used = trialLimiter.tryUse(positionId(), moveTo(move));
+  if (!used.ok) {
+    applyAndRender(move);
+    void maybeAiMove();
+    return;
+  }
+  if (teach.stage !== 'trial') teach.returnStage = teach.stage;
+  teach.stage = 'trial';
+  teach.trialMove = move;
+  teach.responseArrow = null;
+  teach.responseText = '';
+  selected = moveFrom(move);
+  render();
+  if (evaluation.triggers.length === 0) return;
+  const token = { move, posId: positionId(), moves: game.moves.length };
+  // 對手回應搜尋綁定試走步與局面，舊結果不得畫到新試走
+  void (async () => {
+    const response = await requestWorker(
+      'candidates', HINT_DEPTH, HINT_TIME_MS, toFen(evaluation.after),
+    );
+    if (teach.stage !== 'trial' || teach.trialMove !== token.move ||
+        positionId() !== token.posId || game.moves.length !== token.moves) return;
+    const engineMove = response && response.kind === 'candidates'
+      ? response.candidates[0]?.move ?? null
+      : null;
+    const arrow = chooseResponseArrow(evaluation.after, evaluation.triggers, engineMove);
+    if (arrow) {
+      teach.responseArrow = arrow;
+      teach.responseText = '對手可能這樣回';
+    }
+    render();
+  })();
+}
+
 // ---------- 建議步 ----------
 
 async function requestHint(): Promise<void> {
   if (thinking || animating || gameOver() || !isHumanTurn() || !hintAllowed()) return;
+  if (teach.stage === 'idle') {
+    const snap0 = epochGuard.snapshot(mode, game.sideToMove, game.moves.length);
+    thinking = true;
+    render();
+    const resp = await requestWorker('candidates', HINT_DEPTH, HINT_TIME_MS);
+    if (!epochGuard.isCurrent(snap0, mode, game.sideToMove, game.moves.length)) return;
+    thinking = false;
+    const filtered = resp && resp.kind === 'candidates'
+      ? game.filterAiCandidates(resp.candidates)
+      : [];
+    const candidates = selectCandidates(filtered, game.position, currentDangers());
+    if (candidates.length === 0) {
+      setMessage('提示計算失敗或逾時，請再按一次提示。');
+      render();
+      return;
+    }
+    teach.candidates = candidates;
+    teach.stage = 'candidates';
+    setMessage('');
+    render();
+    return;
+  }
   const snap = epochGuard.snapshot(mode, game.sideToMove, game.moves.length);
   const stillCurrent = () =>
     epochGuard.isCurrent(snap, mode, game.sideToMove, game.moves.length) &&
@@ -425,6 +563,8 @@ async function requestHint(): Promise<void> {
       notation: toChineseNotation(game.position, fallbackMove),
       followUp: [],
     });
+    if (teach.stage === 'trial') teach.trialArrow = true;
+    else teach.stage = 'arrow';
     setMessage('引擎最佳步會被裁決判負，已改推薦次佳合規步。');
     render();
     return;
@@ -441,6 +581,8 @@ async function requestHint(): Promise<void> {
     notation: toChineseNotation(game.position, validated.move),
     followUp,
   });
+  if (teach.stage === 'trial') teach.trialArrow = true;
+  else teach.stage = 'arrow';
   setMessage('');
   render();
 }
@@ -532,7 +674,8 @@ function renderBoard(): void {
     svg.appendChild(node);
   }
 
-  const pos = game.position;
+  const inTrial = teach.stage === 'trial' && teach.trialMove !== null;
+  const pos = inTrial ? applyMove(game.position, teach.trialMove!) : game.position;
   const status = game.status();
 
   // 最後一步標示：起點深紫虛線淡框、終點深紫粗實線外圈（形狀＋顏色雙重區分方向，
@@ -562,8 +705,53 @@ function renderBoard(): void {
     }
   }
 
-  // 建議步高亮與箭頭
-  const hint = hintStore.current;
+  // 危險提醒：橘色圈＋驚嘆號（形狀＋顏色），閃爍一次後靜止；只標危險不給解法
+  const dangers = currentDangers();
+  const dangerKey = `${positionId()}|${dangers.map((d) => d.square).join(',')}`;
+  const dangerFlash = dangers.length > 0 && dangerKey !== dangerFlashKey;
+  if (dangers.length > 0) dangerFlashKey = dangerKey;
+  for (const danger of dangers) {
+    const [x, y] = xy(fileOf(danger.square), rankOf(danger.square));
+    const group = svgEl('g', {
+      'pointer-events': 'none', ...(dangerFlash ? { class: 'danger-flash' } : {}),
+    });
+    group.appendChild(svgEl('circle', {
+      cx: x, cy: y, r: 47, fill: 'none', stroke: '#e06c00', 'stroke-width': 4,
+      'stroke-dasharray': '4 5',
+    }));
+    const mark = svgEl('text', {
+      x: x + 34, y: y - 34, 'text-anchor': 'middle', 'dominant-baseline': 'central',
+      'font-size': 30, 'font-weight': 900, fill: '#e06c00',
+    });
+    mark.textContent = '!';
+    group.appendChild(mark);
+    svg.appendChild(group);
+  }
+
+  // 候選棋子圈（提示第一步，1～3 隻不硬湊、不標名次）
+  if (teach.stage === 'candidates') {
+    for (const candidate of teach.candidates) {
+      const [x, y] = xy(fileOf(candidate.square), rankOf(candidate.square));
+      svg.appendChild(svgEl('circle', {
+        cx: x, cy: y, r: 47, fill: 'none', stroke: '#0e7c86', 'stroke-width': 5,
+      }));
+    }
+  }
+
+  // 對手回應箭頭（試走觸發時，紅色）
+  if (inTrial && teach.responseArrow) {
+    const [x1, y1] = xy(fileOf(moveFrom(teach.responseArrow)), rankOf(moveFrom(teach.responseArrow)));
+    const [x2, y2] = xy(fileOf(moveTo(teach.responseArrow)), rankOf(moveTo(teach.responseArrow)));
+    svg.appendChild(svgEl('line', {
+      x1, y1, x2, y2, stroke: '#d42a1e', 'stroke-width': 6, opacity: 0.85,
+    }));
+    svg.appendChild(svgEl('circle', {
+      cx: x2, cy: y2, r: 20, fill: 'none', stroke: '#d42a1e', 'stroke-width': 5,
+    }));
+  }
+
+  // 建議步高亮與箭頭（試走中不畫箭頭，只顯示文字對照）
+  const hint = inTrial ? null : hintStore.current;
   if (hint) {
     const [x1, y1] = xy(fileOf(moveFrom(hint.move)), rankOf(moveFrom(hint.move)));
     const [x2, y2] = xy(fileOf(moveTo(hint.move)), rankOf(moveTo(hint.move)));
@@ -588,13 +776,17 @@ function renderBoard(): void {
       if (moveFrom(move) !== selected) continue;
       const to = moveTo(move);
       const [x, y] = xy(fileOf(to), rankOf(to));
-      if (pos.board[to]) {
+      const directMove =
+        teach.stage !== 'idle' && trialLimiter.exhausted(positionId());
+      const dotColor = directMove ? '#d42a1e' : teach.stage !== 'idle' ? '#666666' : '#2050a0';
+      if (game.position.board[to]) {
         svg.appendChild(svgEl('circle', {
-          cx: x, cy: y, r: 46, fill: 'none', stroke: '#2050a0', 'stroke-width': 4,
+          cx: x, cy: y, r: 46, fill: 'none', stroke: dotColor, 'stroke-width': 4,
         }));
       } else {
         svg.appendChild(svgEl('circle', {
-          cx: x, cy: y, r: 13, fill: '#2050a0', opacity: 0.65,
+          cx: x, cy: y, r: directMove ? 16 : 13, fill: dotColor,
+          opacity: 0.8, ...(directMove ? { stroke: '#7a1008', 'stroke-width': 3 } : {}),
         }));
       }
     }
@@ -603,11 +795,16 @@ function renderBoard(): void {
   // 棋子
   const drawPiece = (
     x: number, y: number, piece: { color: Color; type: PieceType }, id?: string,
+    trial = false,
   ): SVGElement => {
     const color = piece.color === 'red' ? '#b03a2e' : '#222222';
-    const group = svgEl('g', { 'pointer-events': 'none', ...(id ? { id } : {}) });
+    const group = svgEl('g', {
+      'pointer-events': 'none', ...(id ? { id } : {}),
+      ...(trial ? { opacity: 0.65 } : {}),
+    });
     group.appendChild(svgEl('circle', {
       cx: x, cy: y, r: 40, fill: '#f7e7c3', stroke: color, 'stroke-width': 3,
+      ...(trial ? { 'stroke-dasharray': '7 5' } : {}),
     }));
     group.appendChild(svgEl('circle', {
       cx: x, cy: y, r: 33, fill: 'none', stroke: color, 'stroke-width': 1.5,
@@ -626,7 +823,7 @@ function renderBoard(): void {
     const piece = pos.board[index];
     if (!piece || index === animDest) continue; // 動畫中終點棋子暫隱藏，由動畫圖層代畫
     const [x, y] = xy(fileOf(index), rankOf(index));
-    drawPiece(x, y, piece);
+    drawPiece(x, y, piece, undefined, inTrial && index === moveTo(teach.trialMove!));
   }
   // 動畫圖層：被吃子留到動畫抵達才消失，移動棋子從起點滑向終點
   if (animating) {
@@ -720,11 +917,22 @@ function renderStatus(): void {
   drawBtn.hidden = !(status.kind === 'needs-decision' || aiNoMove || noCaptureHint);
   undoBtn.disabled = game.moves.length === 0;
   hintBtn.disabled =
-    thinking || animating !== null || gameOver() || !isHumanTurn() || !hintAllowed();
-  allowHintCheckbox.checked = allowHintTwo;
-  allowHintCheckbox.disabled = mode !== 'two' || game.moves.length > 0;
+    thinking || animating !== null || gameOver() || !isHumanTurn() || !hintAllowed() ||
+    teach.stage === 'arrow' || (teach.stage === 'trial' && teach.trialArrow);
+  hintBtn.textContent = teach.stage === 'idle' ? '提示' : '看箭頭';
+  confirmTrialBtn.disabled = teach.stage !== 'trial' || thinking || animating !== null;
+  retryTrialBtn.disabled = teach.stage !== 'trial' || thinking || animating !== null;
+  cancelHintBtn.disabled = teach.stage === 'idle' || thinking || animating !== null;
+  teachingLabel.textContent = `教學：${teachingOn() ? '開' : '關'}`;
+  teachingStageEl.textContent = teachingStageText(
+    teach.stage, trialLimiter.usedCount(positionId()), teach.responseText,
+  );
+  teachingCheckbox.checked = mode === 'two' && game.moves.length > 0
+    ? gameTeachingTwo
+    : mode === 'two' ? teachingTwo : teachingAi;
+  teachingCheckbox.disabled = mode === 'two' && game.moves.length > 0;
 
-  const hint = hintStore.current;
+  const hint = teach.stage === 'arrow' || teach.trialArrow ? hintStore.current : null;
   hintTextEl.textContent = hint
     ? `建議步：${hint.notation}` +
       (hint.followUp.length > 0 ? `，後續變化：${hint.followUp.join('、')}` : '')
@@ -760,6 +968,9 @@ function render(): void {
 function resetGame(newGame: Game): void {
   invalidateConditions();
   game = newGame;
+  gameTeachingTwo = teachingTwo;
+  gameDifficultyLevel = difficultyByProfile[profile];
+  trialLimiter.clear();
   setMessage('');
   save();
   render();
@@ -793,6 +1004,29 @@ el<HTMLButtonElement>('flipBtn').addEventListener('click', () => {
 
 hintBtn.addEventListener('click', () => void requestHint());
 
+confirmTrialBtn.addEventListener('click', () => {
+  if (teach.stage !== 'trial' || !teach.trialMove) return;
+  const move = teach.trialMove;
+  applyAndRender(move);
+  void maybeAiMove();
+});
+
+retryTrialBtn.addEventListener('click', () => {
+  if (teach.stage !== 'trial' || !teach.trialMove) return;
+  selected = moveFrom(teach.trialMove); // 保留選棋，下一下直接換目的地
+  teach.stage = teach.returnStage === 'idle' ? 'candidates' : teach.returnStage;
+  teach.trialMove = null;
+  teach.responseArrow = null;
+  teach.responseText = '';
+  teach.trialArrow = false;
+  render();
+});
+
+cancelHintBtn.addEventListener('click', () => {
+  clearTeach();
+  render();
+});
+
 drawBtn.addEventListener('click', () => {
   invalidateConditions();
   game.agreeDraw();
@@ -804,8 +1038,13 @@ modeSelect.addEventListener('change', () => {
   const hadMoves = game.moves.length > 0;
   invalidateConditions();
   mode = modeSelect.value === 'two' ? 'two' : 'ai';
-  // 對局中切換模式須重新開局，避免繞過雙人建議步限制
-  if (hadMoves) game = new Game();
+  // 對局中切換模式須重新開局，避免繞過雙人教學鎖定
+  if (hadMoves) {
+    game = new Game();
+    gameTeachingTwo = teachingTwo;
+    gameDifficultyLevel = difficultyByProfile[profile];
+    trialLimiter.clear();
+  }
   save();
   render();
   if (hadMoves) setMessage('切換模式已重新開局。');
@@ -813,18 +1052,23 @@ modeSelect.addEventListener('change', () => {
 });
 
 profileSelect.addEventListener('change', () => {
-  invalidateConditions();
   profile = profileSelect.value === 'son' ? 'son' : 'dad';
   difficultyLevel = difficultyByProfile[profile];
   difficultySelect.value = String(difficultyLevel);
+  if (game.moves.length === 0) gameDifficultyLevel = difficultyLevel;
   save();
   render();
-  void maybeAiMove();
 });
 
-allowHintCheckbox.addEventListener('change', () => {
-  if (game.moves.length > 0) return; // 開局後鎖定
-  allowHintTwo = allowHintCheckbox.checked;
+teachingCheckbox.addEventListener('change', () => {
+  if (mode === 'two') {
+    if (game.moves.length > 0) { render(); return; } // 雙人開局後鎖定
+    teachingTwo = teachingCheckbox.checked;
+    gameTeachingTwo = teachingTwo;
+  } else {
+    teachingAi = teachingCheckbox.checked;
+  }
+  clearTeach();
   save();
   render();
 });
@@ -839,12 +1083,11 @@ colorSelect.addEventListener('change', () => {
 });
 
 difficultySelect.addEventListener('change', () => {
-  invalidateConditions();
   difficultyLevel = difficultyByLevel(Number(difficultySelect.value)).level;
   difficultyByProfile[profile] = difficultyLevel;
+  if (game.moves.length === 0) gameDifficultyLevel = difficultyLevel;
   save();
   render();
-  void maybeAiMove();
 });
 
 el<HTMLButtonElement>('exportFenBtn').addEventListener('click', () => {

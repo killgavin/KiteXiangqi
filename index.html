@@ -23,8 +23,15 @@
 <main>
   <section id="boardWrap" aria-label="棋盤">
     <div id="board"></div>
+    <div class="teaching-bar">
+      <span id="teachingLabel">教學：開</span>
+      <span id="teachingStage"></span>
+    </div>
     <div class="quick-actions">
-      <button id="hintBtn" type="button">建議步</button>
+      <button id="hintBtn" type="button">提示</button>
+      <button id="confirmTrialBtn" type="button">就走這步</button>
+      <button id="retryTrialBtn" type="button">換一步試</button>
+      <button id="cancelHintBtn" type="button">取消提示</button>
       <button id="undoBtn" type="button">悔棋</button>
     </div>
     <p id="hintText" aria-live="polite"></p>
@@ -64,7 +71,7 @@
       <button id="flipBtn" type="button">翻轉棋盤</button>
       <button id="drawBtn" type="button" hidden>同意和棋</button>
       <button id="installBtn" type="button" hidden>安裝到主畫面</button>
-      <label><input id="allowHintCheckbox" type="checkbox"> 雙人允許建議步（開局前決定）</label>
+      <label><input id="teachingCheckbox" type="checkbox" checked> 教學模式（危險提醒＋提示；雙人開局前決定）</label>
     </div>
     <h2>記譜</h2>
     <ol id="notationList"></ol>

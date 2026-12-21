@@ -47,6 +47,7 @@ const required = [
   'src/core/notation.js',
   'src/core/difficulty.js',
   'src/core/opening-book.js',
+  'src/core/teaching.js',
   'src/engine/engine.js',
   'src/engine/vendor/wukong.js',
 ];

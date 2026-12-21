@@ -1,6 +1,6 @@
 // KiteXiangqi Service Worker：網路優先、失敗用快取，避免使用者卡在舊版。
 // 改版時把 CACHE 版本號 +1，舊快取會在 activate 時清掉。
-const CACHE = 'kite-xiangqi-v1';
+const CACHE = 'kite-xiangqi-v2';
 const CORE = [
   './',
   './index.html',
@@ -19,6 +19,7 @@ const CORE = [
   './src/core/notation.js',
   './src/core/difficulty.js',
   './src/core/opening-book.js',
+  './src/core/teaching.js',
   './src/engine/engine.js',
   './src/engine/vendor/wukong.js',
 ];
