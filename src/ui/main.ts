@@ -47,6 +47,8 @@ const ioText = el<HTMLTextAreaElement>('ioText');
 const drawBtn = el<HTMLButtonElement>('drawBtn');
 const hintBtn = el<HTMLButtonElement>('hintBtn');
 const undoBtn = el<HTMLButtonElement>('undoBtn');
+const profileSelect = el<HTMLSelectElement>('profileSelect');
+const allowHintCheckbox = el<HTMLInputElement>('allowHintCheckbox');
 
 let game = new Game();
 let mode: Mode = 'ai';
@@ -57,6 +59,32 @@ let selected: number | null = null;
 let thinking = false;
 /** AI 無步可走（所有候選都被裁決過濾）時提示協議和棋／悔棋，不卡死 */
 let aiNoMove = false;
+/** 父子共用：爸爸／兒子各自記難度（localStorage 本機預設，不用帳號） */
+type Profile = 'dad' | 'son';
+let profile: Profile = 'dad';
+const difficultyByProfile: Record<Profile, number> = { dad: 1, son: 1 };
+/** 雙人建議步開關：預設關閉，開局前決定、開局後鎖定（朋友對弈公平） */
+let allowHintTwo = false;
+/** 電腦走子滑動動畫（純視覺，狀態已先套用）；id 防過期回呼 */
+interface MoveAnimation {
+  id: number;
+  move: Move;
+  piece: { color: Color; type: PieceType };
+  captured: { color: Color; type: PieceType } | null;
+}
+let animating: MoveAnimation | null = null;
+let animationSeq = 0;
+let activeAnimation: Animation | null = null;
+
+function cancelAnimation(): void {
+  animating = null;
+  activeAnimation?.cancel();
+  activeAnimation = null;
+}
+
+function hintAllowed(): boolean {
+  return mode === 'ai' || allowHintTwo;
+}
 
 const epochGuard = new EpochGuard();
 const hintStore = new HintStore();
@@ -86,6 +114,9 @@ function save(): void {
       mode,
       humanColor,
       difficultyLevel,
+      profile,
+      difficultyByProfile,
+      allowHintTwo,
       flipped,
       // 協議和棋已納入棋局 JSON；此欄位保留供舊版存局相容
       agreedDraw: game.agreedDraw,
@@ -106,6 +137,16 @@ function load(): void {
     }
     // 舊四級存檔（version 1）難度語意位移一級，遷移後存回 version 2
     difficultyLevel = migrateDifficultyLevel(saved.difficultyLevel, saved.version);
+    if (saved.profile === 'dad' || saved.profile === 'son') profile = saved.profile;
+    const byProfile = saved.difficultyByProfile as Record<string, unknown> | undefined;
+    if (byProfile && typeof byProfile === 'object') {
+      difficultyByProfile.dad = migrateDifficultyLevel(byProfile.dad, saved.version);
+      difficultyByProfile.son = migrateDifficultyLevel(byProfile.son, saved.version);
+      difficultyLevel = difficultyByProfile[profile];
+    } else {
+      difficultyByProfile[profile] = difficultyLevel;
+    }
+    allowHintTwo = saved.allowHintTwo === true;
     flipped = saved.flipped === true;
     const result = deserializeGame(JSON.stringify(saved.game ?? {}));
     game = result.game;
@@ -165,6 +206,7 @@ function ensureWorker(): Worker | null {
  * 解除思考狀態、清除建議步與選取。
  */
 function invalidateConditions(): void {
+  cancelAnimation();
   epochGuard.invalidate();
   tracker.invalidate();
   thinking = false;
@@ -227,11 +269,20 @@ function requestWorker(
 
 // ---------- 走子 ----------
 
-function applyAndRender(move: Move): void {
+function applyAndRender(move: Move, animate = false): void {
+  const piece = game.position.board[moveFrom(move)];
+  const captured = game.position.board[moveTo(move)];
   game.move(move);
   aiNoMove = false;
   hintStore.clear();
   selected = null;
+  const reducedMotion =
+    typeof window !== 'undefined' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  animating =
+    animate && piece && !reducedMotion
+      ? { id: ++animationSeq, move, piece, captured }
+      : null;
   save();
   render();
 }
@@ -258,7 +309,7 @@ async function maybeAiMove(): Promise<void> {
     await new Promise((r) => setTimeout(r, 300));
     if (!stillCurrent()) return; // 延遲期間條件已變，丟棄庫步
     thinking = false;
-    applyAndRender(book[Math.floor(Math.random() * book.length)].move);
+    applyAndRender(book[Math.floor(Math.random() * book.length)].move, true);
     return;
   }
 
@@ -304,12 +355,12 @@ async function maybeAiMove(): Promise<void> {
     render();
     return;
   }
-  if (stillCurrent()) applyAndRender(move);
+  if (stillCurrent()) applyAndRender(move, true);
   else render();
 }
 
 function onSquareClick(index: number): void {
-  if (thinking || gameOver() || !isHumanTurn()) return;
+  if (thinking || animating || gameOver() || !isHumanTurn()) return;
   const piece = game.position.board[index];
   if (selected !== null) {
     const move = makeMoveString(selected, index);
@@ -330,7 +381,7 @@ function onSquareClick(index: number): void {
 // ---------- 建議步 ----------
 
 async function requestHint(): Promise<void> {
-  if (thinking || gameOver() || !isHumanTurn()) return;
+  if (thinking || animating || gameOver() || !isHumanTurn() || !hintAllowed()) return;
   const snap = epochGuard.snapshot(mode, game.sideToMove, game.moves.length);
   const stillCurrent = () =>
     epochGuard.isCurrent(snap, mode, game.sideToMove, game.moves.length) &&
@@ -484,16 +535,20 @@ function renderBoard(): void {
   const pos = game.position;
   const status = game.status();
 
-  // 最後一步高亮
+  // 最後一步標示：起點深紫虛線淡框、終點深紫粗實線外圈（形狀＋顏色雙重區分方向，
+  // 避開紅方棋子／將軍紅圈／選取藍圈／建議步綠圈；留到下一手，沒注意看也知道走哪）
   const lastMove = game.moves[game.moves.length - 1];
   if (lastMove) {
-    for (const index of [moveFrom(lastMove), moveTo(lastMove)]) {
-      const [x, y] = xy(fileOf(index), rankOf(index));
-      svg.appendChild(svgEl('rect', {
-        x: x - 42, y: y - 42, width: 84, height: 84, rx: 10,
-        fill: 'none', stroke: '#b03a2e', 'stroke-width': 3, opacity: 0.75,
-      }));
-    }
+    const [fx, fy] = xy(fileOf(moveFrom(lastMove)), rankOf(moveFrom(lastMove)));
+    svg.appendChild(svgEl('rect', {
+      x: fx - 42, y: fy - 42, width: 84, height: 84, rx: 10,
+      fill: 'none', stroke: '#5b2a86', 'stroke-width': 3,
+      'stroke-dasharray': '8 6', opacity: 0.8,
+    }));
+    const [tx, ty] = xy(fileOf(moveTo(lastMove)), rankOf(moveTo(lastMove)));
+    svg.appendChild(svgEl('circle', {
+      cx: tx, cy: ty, r: 46, fill: 'none', stroke: '#5b2a86', 'stroke-width': 5,
+    }));
   }
 
   // 將軍提示：被將的將帥紅圈
@@ -546,12 +601,11 @@ function renderBoard(): void {
   }
 
   // 棋子
-  for (let index = 0; index < 90; index++) {
-    const piece = pos.board[index];
-    if (!piece) continue;
-    const [x, y] = xy(fileOf(index), rankOf(index));
+  const drawPiece = (
+    x: number, y: number, piece: { color: Color; type: PieceType }, id?: string,
+  ): SVGElement => {
     const color = piece.color === 'red' ? '#b03a2e' : '#222222';
-    const group = svgEl('g', { 'pointer-events': 'none' });
+    const group = svgEl('g', { 'pointer-events': 'none', ...(id ? { id } : {}) });
     group.appendChild(svgEl('circle', {
       cx: x, cy: y, r: 40, fill: '#f7e7c3', stroke: color, 'stroke-width': 3,
     }));
@@ -565,6 +619,21 @@ function renderBoard(): void {
     text.textContent = PIECE_CHARS[piece.color][piece.type];
     group.appendChild(text);
     svg.appendChild(group);
+    return group;
+  };
+  const animDest = animating ? moveTo(animating.move) : -1;
+  for (let index = 0; index < 90; index++) {
+    const piece = pos.board[index];
+    if (!piece || index === animDest) continue; // 動畫中終點棋子暫隱藏，由動畫圖層代畫
+    const [x, y] = xy(fileOf(index), rankOf(index));
+    drawPiece(x, y, piece);
+  }
+  // 動畫圖層：被吃子留到動畫抵達才消失，移動棋子從起點滑向終點
+  if (animating) {
+    const [tx, ty] = xy(fileOf(animDest), rankOf(animDest));
+    if (animating.captured) drawPiece(tx, ty, animating.captured);
+    const [fx, fy] = xy(fileOf(moveFrom(animating.move)), rankOf(moveFrom(animating.move)));
+    drawPiece(fx, fy, animating.piece, 'animPiece');
   }
 
   // 點擊層（觸控目標夠大）
@@ -581,6 +650,33 @@ function renderBoard(): void {
   }
 
   boardDiv.replaceChildren(svg);
+
+  // 啟動滑動動畫（只移動動畫圖層，不逐幀重繪整盤）；結束後還原終點棋子
+  if (animating) {
+    const current = animating;
+    const node = boardDiv.querySelector('#animPiece') as SVGElement | null;
+    const [fx, fy] = xy(fileOf(moveFrom(current.move)), rankOf(moveFrom(current.move)));
+    const [tx, ty] = xy(fileOf(moveTo(current.move)), rankOf(moveTo(current.move)));
+    const finish = () => {
+      if (animating?.id !== current.id) return; // 已被悔棋／新局／翻轉取消
+      animating = null;
+      activeAnimation = null;
+      render();
+    };
+    if (node && typeof node.animate === 'function') {
+      activeAnimation = node.animate(
+        [
+          { transform: 'translate(0px, 0px)' },
+          { transform: `translate(${tx - fx}px, ${ty - fy}px)` },
+        ],
+        { duration: 380, easing: 'ease-out', fill: 'forwards' },
+      );
+      activeAnimation.onfinish = finish;
+      activeAnimation.oncancel = () => { /* 取消時由操作端重繪 */ };
+    } else {
+      setTimeout(finish, 380);
+    }
+  }
 }
 
 // ---------- 狀態與記譜 ----------
@@ -623,7 +719,10 @@ function renderStatus(): void {
   statusEl.textContent = text;
   drawBtn.hidden = !(status.kind === 'needs-decision' || aiNoMove || noCaptureHint);
   undoBtn.disabled = game.moves.length === 0;
-  hintBtn.disabled = thinking || gameOver() || !isHumanTurn();
+  hintBtn.disabled =
+    thinking || animating !== null || gameOver() || !isHumanTurn() || !hintAllowed();
+  allowHintCheckbox.checked = allowHintTwo;
+  allowHintCheckbox.disabled = mode !== 'two' || game.moves.length > 0;
 
   const hint = hintStore.current;
   hintTextEl.textContent = hint
@@ -686,6 +785,7 @@ undoBtn.addEventListener('click', () => {
 });
 
 el<HTMLButtonElement>('flipBtn').addEventListener('click', () => {
+  cancelAnimation();
   flipped = !flipped;
   save();
   render();
@@ -701,11 +801,32 @@ drawBtn.addEventListener('click', () => {
 });
 
 modeSelect.addEventListener('change', () => {
+  const hadMoves = game.moves.length > 0;
   invalidateConditions();
   mode = modeSelect.value === 'two' ? 'two' : 'ai';
+  // 對局中切換模式須重新開局，避免繞過雙人建議步限制
+  if (hadMoves) game = new Game();
+  save();
+  render();
+  if (hadMoves) setMessage('切換模式已重新開局。');
+  void maybeAiMove();
+});
+
+profileSelect.addEventListener('change', () => {
+  invalidateConditions();
+  profile = profileSelect.value === 'son' ? 'son' : 'dad';
+  difficultyLevel = difficultyByProfile[profile];
+  difficultySelect.value = String(difficultyLevel);
   save();
   render();
   void maybeAiMove();
+});
+
+allowHintCheckbox.addEventListener('change', () => {
+  if (game.moves.length > 0) return; // 開局後鎖定
+  allowHintTwo = allowHintCheckbox.checked;
+  save();
+  render();
 });
 
 colorSelect.addEventListener('change', () => {
@@ -720,6 +841,7 @@ colorSelect.addEventListener('change', () => {
 difficultySelect.addEventListener('change', () => {
   invalidateConditions();
   difficultyLevel = difficultyByLevel(Number(difficultySelect.value)).level;
+  difficultyByProfile[profile] = difficultyLevel;
   save();
   render();
   void maybeAiMove();
@@ -761,8 +883,43 @@ el<HTMLButtonElement>('importJsonBtn').addEventListener('click', () => {
 // ---------- 啟動 ----------
 
 load();
+profileSelect.value = profile;
 modeSelect.value = mode;
 colorSelect.value = humanColor;
 difficultySelect.value = String(difficultyLevel);
 render();
 void maybeAiMove();
+
+// ---------- PWA：Service Worker 註冊與安裝按鈕 ----------
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    void navigator.serviceWorker.register('./sw.js').catch(() => {
+      // 註冊失敗不影響對弈（例如本機 file:// 開啟）
+    });
+  });
+}
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt(): Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
+
+let deferredInstall: BeforeInstallPromptEvent | null = null;
+const installBtn = el<HTMLButtonElement>('installBtn');
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  deferredInstall = event as BeforeInstallPromptEvent;
+  installBtn.hidden = false;
+});
+installBtn.addEventListener('click', () => {
+  if (!deferredInstall) return;
+  const promptEvent = deferredInstall;
+  deferredInstall = null;
+  installBtn.hidden = true;
+  void promptEvent.prompt();
+});
+window.addEventListener('appinstalled', () => {
+  deferredInstall = null;
+  installBtn.hidden = true;
+});

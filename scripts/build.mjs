@@ -1,7 +1,7 @@
 // 建置腳本（只用 Node 內建模組）：清 dist、跑 tsc、複製靜態檔、檢查產物
 // 產物 dist/ 可直接放 Cloudflare Pages。
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -17,6 +17,13 @@ execFileSync(
 
 copyFileSync(join(root, 'index.html'), join(dist, 'index.html'));
 copyFileSync(join(root, 'src', 'ui', 'styles.css'), join(dist, 'styles.css'));
+// PWA：manifest、Service Worker 與圖示
+copyFileSync(join(root, 'manifest.json'), join(dist, 'manifest.json'));
+copyFileSync(join(root, 'sw.js'), join(dist, 'sw.js'));
+mkdirSync(join(dist, 'icons'), { recursive: true });
+for (const icon of ['icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png']) {
+  copyFileSync(join(root, 'icons', icon), join(dist, 'icons', icon));
+}
 // 授權產物：MIT LICENSE 與第三方聲明隨站散布
 copyFileSync(join(root, 'src', 'engine', 'vendor', 'LICENSE'), join(dist, 'LICENSE'));
 copyFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), join(dist, 'THIRD_PARTY_NOTICES.md'));
@@ -24,6 +31,12 @@ copyFileSync(join(root, 'THIRD_PARTY_NOTICES.md'), join(dist, 'THIRD_PARTY_NOTIC
 const required = [
   'index.html',
   'styles.css',
+  'manifest.json',
+  'sw.js',
+  'icons/icon-192.png',
+  'icons/icon-512.png',
+  'icons/icon-maskable-512.png',
+  'icons/apple-touch-icon.png',
   'LICENSE',
   'THIRD_PARTY_NOTICES.md',
   'src/ui/main.js',

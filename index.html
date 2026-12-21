@@ -4,7 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#b03a2e">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="象棋">
 <title>KiteXiangqi 象棋</title>
+<link rel="manifest" href="./manifest.json">
+<link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+<link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png">
 <link rel="stylesheet" href="./styles.css">
 </head>
 <body>
@@ -31,6 +39,12 @@
           <option value="black">執黑後行</option>
         </select>
       </label>
+      <label>使用者
+        <select id="profileSelect">
+          <option value="dad">爸爸</option>
+          <option value="son">兒子</option>
+        </select>
+      </label>
       <label>難度
         <select id="difficultySelect">
           <option value="1" selected>1 新手</option>
@@ -47,6 +61,8 @@
       <button id="flipBtn" type="button">翻轉棋盤</button>
       <button id="hintBtn" type="button">建議步</button>
       <button id="drawBtn" type="button" hidden>同意和棋</button>
+      <button id="installBtn" type="button" hidden>安裝到主畫面</button>
+      <label><input id="allowHintCheckbox" type="checkbox"> 雙人允許建議步（開局前決定）</label>
     </div>
     <h2>記譜</h2>
     <ol id="notationList"></ol>
