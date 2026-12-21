@@ -46,7 +46,7 @@ test('index.html 連結 manifest、theme-color 與 apple 圖示', () => {
 test('Service Worker 網路優先且預快取含引擎 Worker', () => {
   const sw = readFileSync(join(dist, 'sw.js'), 'utf8');
   assert.match(sw, /const CACHE = 'kite-xiangqi-v\d+'/);
-  for (const file of ['./index.html', './manifest.json', './src/ui/main.js', './src/ui/engine-worker.js', './src/engine/vendor/wukong.js']) {
+  for (const file of ['./index.html', './manifest.json', './src/ui/main.js', './src/core/teaching.js', './src/ui/engine-worker.js', './src/engine/vendor/wukong.js']) {
     assert.ok(sw.includes(`'${file}'`), `SW 預快取缺 ${file}`);
     assert.ok(existsSync(join(dist, file)), `dist 缺 ${file}`);
   }

@@ -2,7 +2,7 @@
 // 裁決一律走 core/game.ts；引擎搜尋在 Web Worker，AI 步經裁決層過濾後才走。
 
 import {
-  Color, Move, PieceType, applyMove, fileOf, indexOf, kingIndex,
+  Color, Move, PieceType, applyMove, fileOf, indexOf, isInCheck, kingIndex,
   makeMoveString, moveFrom, moveTo, rankOf, toFen,
 } from '../core/board.js';
 import {
@@ -80,6 +80,9 @@ const difficultyByProfile: Record<Profile, number> = { dad: 1, son: 1 };
 let teachingAi = true;
 let teachingTwo = false;
 let gameTeachingTwo = false;
+/** 雙人本局是否已開始（走過任一步）：教學開關鎖定到重新開局，
+ * 悔棋回到零步不解鎖，避免中途偷開教學 */
+let twoPlayerGameStarted = false;
 
 function teachingOn(): boolean {
   return mode === 'ai' ? teachingAi : gameTeachingTwo;
@@ -92,11 +95,13 @@ interface TeachState {
   returnStage: TeachingStage;
   responseArrow: Move | null;
   responseText: string;
+  /** 已偵測到試走威脅、對手回應箭頭搜尋中（文案顯示分析中） */
+  responsePending: boolean;
   trialArrow: boolean;
 }
 const teach: TeachState = {
   stage: 'idle', candidates: [], trialMove: null, returnStage: 'candidates',
-  responseArrow: null, responseText: '', trialArrow: false,
+  responseArrow: null, responseText: '', responsePending: false, trialArrow: false,
 };
 const trialLimiter = new TrialLimiter();
 let dangersCache: { key: string; value: Danger[] } = { key: '', value: [] };
@@ -108,6 +113,7 @@ function clearTeach(): void {
   teach.trialMove = null;
   teach.responseArrow = null;
   teach.responseText = '';
+  teach.responsePending = false;
   teach.trialArrow = false;
   hintStore.clear();
 }
@@ -150,7 +156,18 @@ const epochGuard = new EpochGuard();
 const hintStore = new HintStore();
 const tracker = new RequestTracker();
 let worker: Worker | null = null;
-let pendingResolve: ((response: WorkerResponse | null) => void) | null = null;
+/** 同時只允許一個引擎請求：計時器與 settle 綁在同一物件，
+ * 舊請求被取消時一併清除計時器，不會誤殺後續請求的 Worker */
+type WorkerPurpose = 'ai' | 'teaching';
+interface PendingWorkerRequest {
+  id: number;
+  purpose: WorkerPurpose;
+  timer: ReturnType<typeof setTimeout> | null;
+  settle: (response: WorkerResponse | null) => void;
+}
+let pendingRequest: PendingWorkerRequest | null = null;
+/** 提示搜尋序號：關教學／取消提示時遞增，舊結果不得再套用 */
+let hintRequestSeq = 0;
 
 function setMessage(text: string): void {
   messageEl.textContent = text;
@@ -180,6 +197,7 @@ function save(): void {
       teachingAi,
       teachingTwo,
       gameTeachingTwo,
+      twoPlayerGameStarted,
       flipped,
       // 協議和棋已納入棋局 JSON；此欄位保留供舊版存局相容
       agreedDraw: game.agreedDraw,
@@ -221,6 +239,9 @@ function load(): void {
     flipped = saved.flipped === true;
     const result = deserializeGame(JSON.stringify(saved.game ?? {}));
     game = result.game;
+    twoPlayerGameStarted = typeof saved.twoPlayerGameStarted === 'boolean'
+      ? saved.twoPlayerGameStarted
+      : game.moves.length > 0;
     if (result.recovered) {
       setMessage('先前存局資料損壞，已降級為新棋局。');
     } else if (saved.agreedDraw === true && !game.agreedDraw) {
@@ -233,6 +254,35 @@ function load(): void {
 }
 
 // ---------- Web Worker ----------
+
+/** 結束 pending 請求：清計時器、解除 pending、settle Promise（只執行一次由呼叫端保證 pending 仍是它） */
+function settlePending(
+  request: PendingWorkerRequest, response: WorkerResponse | null,
+): void {
+  if (pendingRequest !== request) return;
+  pendingRequest = null;
+  if (request.timer !== null) clearTimeout(request.timer);
+  request.settle(response);
+}
+
+/**
+ * 取消進行中的引擎請求（可限定用途，避免誤取消正常 AI 走子搜尋）：
+ * 清計時器、terminate Worker 釋放搜尋、settle 為 null 讓等待端收尾。
+ * 回傳是否真的取消了請求。
+ */
+function cancelPendingWorker(purpose?: WorkerPurpose): boolean {
+  const request = pendingRequest;
+  if (!request || (purpose && request.purpose !== purpose)) return false;
+  pendingRequest = null;
+  if (request.timer !== null) clearTimeout(request.timer);
+  tracker.invalidate();
+  if (worker) {
+    worker.terminate();
+    worker = null;
+  }
+  request.settle(null);
+  return true;
+}
 
 function ensureWorker(): Worker | null {
   if (!worker) {
@@ -248,22 +298,24 @@ function ensureWorker(): Worker | null {
     worker.onmessage = (event: MessageEvent<WorkerResponse>) => {
       if (worker !== self) return; // 已被 terminate 重建的舊實例，忽略
       if (!tracker.accept(event.data.requestId)) return; // 過期結果忽略
-      const resolve = pendingResolve;
-      pendingResolve = null;
-      resolve?.(event.data);
+      const request = pendingRequest;
+      if (request && request.id === event.data.requestId) {
+        settlePending(request, event.data);
+      }
     };
     const onWorkerFailure = () => {
       if (worker !== self) return; // 舊實例的錯誤不影響新實例與進行中請求
       // Worker 初始化失敗或例外：解除思考狀態、丟棄並可重建
       worker.terminate();
       worker = null;
-      const resolve = pendingResolve;
-      pendingResolve = null;
-      resolve?.({
-        requestId: tracker.pendingId,
-        kind: 'error',
-        message: '引擎 Worker 發生錯誤，已重置，請再試一次。',
-      });
+      const request = pendingRequest;
+      if (request) {
+        settlePending(request, {
+          requestId: request.id,
+          kind: 'error',
+          message: '引擎 Worker 發生錯誤，已重置，請再試一次。',
+        });
+      }
     };
     worker.onerror = onWorkerFailure;
     worker.onmessageerror = onWorkerFailure;
@@ -279,19 +331,17 @@ function ensureWorker(): Worker | null {
 function invalidateConditions(): void {
   cancelAnimation();
   clearTeach();
+  hintRequestSeq += 1;
   epochGuard.invalidate();
-  tracker.invalidate();
   thinking = false;
   aiNoMove = false;
   hintStore.clear();
   selected = null;
+  cancelPendingWorker();
   if (worker) {
     worker.terminate();
     worker = null;
   }
-  const resolve = pendingResolve;
-  pendingResolve = null;
-  resolve?.(null);
 }
 
 function requestWorker(
@@ -299,29 +349,30 @@ function requestWorker(
   depth: number,
   timeMs: number,
   fen: string = game.currentFen(),
+  purpose: WorkerPurpose = 'teaching',
 ): Promise<WorkerResponse | null> {
+  // 同時只允許一個請求：新請求先取消舊的（清計時器＋settle），
+  // 舊計時器不會在之後誤殺這個新請求的 Worker
+  cancelPendingWorker();
   const requestId = tracker.next();
   const request: WorkerRequest = {
     requestId, kind, fen, depth, timeMs,
   };
   return new Promise((resolve) => {
-    let settled = false;
-    const finish = (response: WorkerResponse | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(response);
+    const pending: PendingWorkerRequest = {
+      id: requestId, purpose, timer: null, settle: resolve,
     };
-    pendingResolve = finish;
-    // 逾時保護：超過搜尋上限仍未回應就 terminate 重建並回報錯誤
-    const timer = setTimeout(() => {
+    pendingRequest = pending;
+    // 逾時保護：只在仍是目前請求時才 terminate 重建並回報錯誤
+    pending.timer = setTimeout(() => {
+      if (pendingRequest !== pending) return;
+      pendingRequest = null;
+      tracker.invalidate();
       if (worker) {
         worker.terminate();
         worker = null;
       }
-      tracker.invalidate();
-      pendingResolve = null;
-      finish({
+      resolve({
         requestId,
         kind: 'error',
         message: '引擎回應逾時，Worker 已重置。',
@@ -329,7 +380,7 @@ function requestWorker(
     }, timeMs + 4000);
     const active = ensureWorker();
     if (!active) {
-      finish({
+      settlePending(pending, {
         requestId,
         kind: 'error',
         message: '引擎 Worker 初始化失敗，請重新整理頁面再試。',
@@ -343,9 +394,13 @@ function requestWorker(
 // ---------- 走子 ----------
 
 function applyAndRender(move: Move, animate = false): void {
+  // 正式走子後試走回應搜尋已無意義，取消它（不影響 AI 走子搜尋）
+  cancelPendingWorker('teaching');
+  hintRequestSeq += 1;
   const piece = game.position.board[moveFrom(move)];
   const captured = game.position.board[moveTo(move)];
   game.move(move);
+  if (mode === 'two') twoPlayerGameStarted = true;
   aiNoMove = false;
   clearTeach();
   selected = null;
@@ -386,7 +441,9 @@ async function maybeAiMove(): Promise<void> {
     return;
   }
 
-  const response = await requestWorker('candidates', difficulty.depth, difficulty.timeMs);
+  const response = await requestWorker(
+    'candidates', difficulty.depth, difficulty.timeMs, game.currentFen(), 'ai',
+  );
   if (!stillCurrent()) return;
   thinking = false;
 
@@ -458,30 +515,58 @@ function onSquareClick(index: number): void {
 
 /** 試走預覽：不正式走子；觸發條件成立時請引擎給對手回應箭頭 */
 function startTrial(move: Move): void {
-  const evaluation = evaluateTrial(game.position, move);
-  if (!evaluation) return;
+  if (!game.legalMoves().includes(move)) return;
   const used = trialLimiter.tryUse(positionId(), moveTo(move));
   if (!used.ok) {
     applyAndRender(move);
     void maybeAiMove();
     return;
   }
+  // 換一步試走先取消上一試走的背景回應搜尋，避免舊請求干擾新請求
+  cancelPendingWorker('teaching');
   if (teach.stage !== 'trial') teach.returnStage = teach.stage;
   teach.stage = 'trial';
   teach.trialMove = move;
   teach.responseArrow = null;
   teach.responseText = '';
+  teach.responsePending = false;
   selected = moveFrom(move);
+
+  // 試走先經歷史裁決（clone 含完整歷史）：會進入 needs-decision／判和／
+  // 判負時不搜尋、不顯示對手回應，文案說明此步的裁決後果
+  const trialGame = game.clone();
+  const trialStatus = trialGame.move(move);
+  if (trialStatus.kind !== 'ongoing') {
+    teach.responseText =
+      trialStatus.kind === 'needs-decision'
+        ? '此步會觸發重複局面處理（暫停裁決），不顯示對手回應'
+        : trialStatus.kind === 'draw'
+          ? '此步會因重複局面判和，不顯示對手回應'
+          : trialStatus.kind === 'perpetual-check-loss'
+            ? '此步會被裁決長將判負，不顯示對手回應'
+            : '此步已分出勝負，不顯示對手回應';
+    render();
+    return;
+  }
+
+  const evaluation = evaluateTrial(game.position, move);
+  if (!evaluation || evaluation.triggers.length === 0) {
+    render();
+    return;
+  }
+  teach.responsePending = true;
+  teach.responseText = '分析對手回應中…';
   render();
-  if (evaluation.triggers.length === 0) return;
   const token = { move, posId: positionId(), moves: game.moves.length };
   // 對手回應搜尋綁定試走步與局面，舊結果不得畫到新試走
   void (async () => {
     const response = await requestWorker(
-      'candidates', HINT_DEPTH, HINT_TIME_MS, toFen(evaluation.after),
+      'candidates', HINT_DEPTH, HINT_TIME_MS, toFen(evaluation.after), 'teaching',
     );
     if (teach.stage !== 'trial' || teach.trialMove !== token.move ||
-        positionId() !== token.posId || game.moves.length !== token.moves) return;
+        positionId() !== token.posId || game.moves.length !== token.moves ||
+        !teachingOn()) return;
+    teach.responsePending = false;
     const engineMove = response && response.kind === 'candidates'
       ? response.candidates[0]?.move ?? null
       : null;
@@ -489,6 +574,8 @@ function startTrial(move: Move): void {
     if (arrow) {
       teach.responseArrow = arrow;
       teach.responseText = '對手可能這樣回';
+    } else {
+      teach.responseText = '對手有立即回應，請謹慎';
     }
     render();
   })();
@@ -498,13 +585,25 @@ function startTrial(move: Move): void {
 
 async function requestHint(): Promise<void> {
   if (thinking || animating || gameOver() || !isHumanTurn() || !hintAllowed()) return;
+  // 試走中看箭頭：先取消背景回應搜尋，威脅文案保留、不取消試走本身
+  if (teach.stage === 'trial' && teach.responsePending) {
+    cancelPendingWorker('teaching');
+    teach.responsePending = false;
+    teach.responseText = '對手有立即回應，請謹慎';
+  }
+  const seq = ++hintRequestSeq;
   if (teach.stage === 'idle') {
     const snap0 = epochGuard.snapshot(mode, game.sideToMove, game.moves.length);
     thinking = true;
     render();
-    const resp = await requestWorker('candidates', HINT_DEPTH, HINT_TIME_MS);
+    const resp = await requestWorker(
+      'candidates', HINT_DEPTH, HINT_TIME_MS, game.currentFen(), 'teaching',
+    );
+    // 搜尋期間關教學／取消提示／走子都會遞增序號，舊結果不得套用
+    if (seq !== hintRequestSeq) return;
     if (!epochGuard.isCurrent(snap0, mode, game.sideToMove, game.moves.length)) return;
     thinking = false;
+    if (!teachingOn()) { render(); return; }
     const filtered = resp && resp.kind === 'candidates'
       ? game.filterAiCandidates(resp.candidates)
       : [];
@@ -522,12 +621,16 @@ async function requestHint(): Promise<void> {
   }
   const snap = epochGuard.snapshot(mode, game.sideToMove, game.moves.length);
   const stillCurrent = () =>
+    seq === hintRequestSeq &&
+    teachingOn() &&
     epochGuard.isCurrent(snap, mode, game.sideToMove, game.moves.length) &&
     isHumanTurn() &&
     game.status().kind === 'ongoing';
   thinking = true;
   render();
-  const response = await requestWorker('hint', HINT_DEPTH, HINT_TIME_MS);
+  const response = await requestWorker(
+    'hint', HINT_DEPTH, HINT_TIME_MS, game.currentFen(), 'teaching',
+  );
   if (!stillCurrent()) return;
   thinking = false;
   if (!response || response.kind !== 'hint') {
@@ -545,7 +648,9 @@ async function requestHint(): Promise<void> {
     // 引擎最佳步被裁決過濾或已失效：改用候選步中最佳的合規步（無 PV）
     thinking = true;
     render();
-    const fallback = await requestWorker('candidates', HINT_DEPTH - 1, HINT_TIME_MS);
+    const fallback = await requestWorker(
+      'candidates', HINT_DEPTH - 1, HINT_TIME_MS, game.currentFen(), 'teaching',
+    );
     if (!stillCurrent()) return;
     thinking = false;
     let fallbackMove: Move | null = null;
@@ -636,6 +741,13 @@ function renderBoard(): void {
   });
   marker.appendChild(svgEl('path', { d: 'M0,0 L10,5 L0,10 z', fill: '#1d5c38' }));
   defs.appendChild(marker);
+  // 對手回應箭頭標記（紅色，方向明確）
+  const responseMarker = svgEl('marker', {
+    id: 'responseArrow', viewBox: '0 0 10 10', refX: 8, refY: 5,
+    markerWidth: 7, markerHeight: 7, orient: 'auto-start-reverse',
+  });
+  responseMarker.appendChild(svgEl('path', { d: 'M0,0 L10,5 L0,10 z', fill: '#d42a1e' }));
+  defs.appendChild(responseMarker);
   svg.appendChild(defs);
 
   // 橫線
@@ -694,8 +806,12 @@ function renderBoard(): void {
     }));
   }
 
-  // 將軍提示：被將的將帥紅圈
-  if (status.kind === 'ongoing' && status.inCheck) {
+  // 將軍提示：被將的將帥紅圈。試走預覽依預覽局面判定，
+  // 不用原始局面的將軍狀態圈預覽行棋方（會圈錯對象）
+  const previewInCheck = inTrial
+    ? isInCheck(pos, pos.side)
+    : status.kind === 'ongoing' && status.inCheck;
+  if (previewInCheck) {
     const king = kingIndex(pos, pos.side);
     if (king >= 0) {
       const [x, y] = xy(fileOf(king), rankOf(king));
@@ -736,18 +852,6 @@ function renderBoard(): void {
         cx: x, cy: y, r: 47, fill: 'none', stroke: '#0e7c86', 'stroke-width': 5,
       }));
     }
-  }
-
-  // 對手回應箭頭（試走觸發時，紅色）
-  if (inTrial && teach.responseArrow) {
-    const [x1, y1] = xy(fileOf(moveFrom(teach.responseArrow)), rankOf(moveFrom(teach.responseArrow)));
-    const [x2, y2] = xy(fileOf(moveTo(teach.responseArrow)), rankOf(moveTo(teach.responseArrow)));
-    svg.appendChild(svgEl('line', {
-      x1, y1, x2, y2, stroke: '#d42a1e', 'stroke-width': 6, opacity: 0.85,
-    }));
-    svg.appendChild(svgEl('circle', {
-      cx: x2, cy: y2, r: 20, fill: 'none', stroke: '#d42a1e', 'stroke-width': 5,
-    }));
   }
 
   // 建議步高亮與箭頭（試走中不畫箭頭，只顯示文字對照）
@@ -831,6 +935,21 @@ function renderBoard(): void {
     if (animating.captured) drawPiece(tx, ty, animating.captured);
     const [fx, fy] = xy(fileOf(moveFrom(animating.move)), rankOf(moveFrom(animating.move)));
     drawPiece(fx, fy, animating.piece, 'animPiece');
+  }
+
+  // 對手回應箭頭（試走觸發時，紅色）：畫在棋子之上，
+  // 箭頭尖端與終點外圈不被棋子遮住，方向明確
+  if (inTrial && teach.responseArrow) {
+    const [x1, y1] = xy(fileOf(moveFrom(teach.responseArrow)), rankOf(moveFrom(teach.responseArrow)));
+    const [x2, y2] = xy(fileOf(moveTo(teach.responseArrow)), rankOf(moveTo(teach.responseArrow)));
+    svg.appendChild(svgEl('line', {
+      x1, y1, x2, y2, stroke: '#d42a1e', 'stroke-width': 6, opacity: 0.85,
+      'marker-end': 'url(#responseArrow)', 'pointer-events': 'none',
+    }));
+    svg.appendChild(svgEl('circle', {
+      cx: x2, cy: y2, r: 46, fill: 'none', stroke: '#d42a1e', 'stroke-width': 5,
+      'pointer-events': 'none',
+    }));
   }
 
   // 點擊層（觸控目標夠大）
@@ -926,11 +1045,12 @@ function renderStatus(): void {
   teachingLabel.textContent = `教學：${teachingOn() ? '開' : '關'}`;
   teachingStageEl.textContent = teachingStageText(
     teach.stage, trialLimiter.usedCount(positionId()), teach.responseText,
+    undefined, teach.responsePending,
   );
-  teachingCheckbox.checked = mode === 'two' && game.moves.length > 0
+  teachingCheckbox.checked = mode === 'two' && twoPlayerGameStarted
     ? gameTeachingTwo
     : mode === 'two' ? teachingTwo : teachingAi;
-  teachingCheckbox.disabled = mode === 'two' && game.moves.length > 0;
+  teachingCheckbox.disabled = mode === 'two' && twoPlayerGameStarted;
 
   const hint = teach.stage === 'arrow' || teach.trialArrow ? hintStore.current : null;
   hintTextEl.textContent = hint
@@ -968,6 +1088,8 @@ function render(): void {
 function resetGame(newGame: Game): void {
   invalidateConditions();
   game = newGame;
+  // 新局解除雙人教學鎖定；匯入已有著法的棋局視為已開始、維持鎖定
+  twoPlayerGameStarted = newGame.moves.length > 0;
   gameTeachingTwo = teachingTwo;
   gameDifficultyLevel = difficultyByProfile[profile];
   trialLimiter.clear();
@@ -988,6 +1110,8 @@ undoBtn.addEventListener('click', () => {
   if (mode === 'ai') {
     while (game.moves.length > 0 && game.sideToMove !== humanColor) game.undo();
   }
+  // 悔棋回到此局面：清除該局面的試走額度，可重新試走
+  trialLimiter.clearPosition(positionId());
   setMessage('');
   save();
   render();
@@ -1013,16 +1137,20 @@ confirmTrialBtn.addEventListener('click', () => {
 
 retryTrialBtn.addEventListener('click', () => {
   if (teach.stage !== 'trial' || !teach.trialMove) return;
+  cancelPendingWorker('teaching'); // 取消背景回應搜尋
   selected = moveFrom(teach.trialMove); // 保留選棋，下一下直接換目的地
   teach.stage = teach.returnStage === 'idle' ? 'candidates' : teach.returnStage;
   teach.trialMove = null;
   teach.responseArrow = null;
   teach.responseText = '';
+  teach.responsePending = false;
   teach.trialArrow = false;
   render();
 });
 
 cancelHintBtn.addEventListener('click', () => {
+  cancelPendingWorker('teaching'); // 取消背景回應搜尋
+  hintRequestSeq += 1;
   clearTeach();
   render();
 });
@@ -1038,12 +1166,14 @@ modeSelect.addEventListener('change', () => {
   const hadMoves = game.moves.length > 0;
   invalidateConditions();
   mode = modeSelect.value === 'two' ? 'two' : 'ai';
+  // 切換模式一律清除試走額度，不帶入舊紀錄
+  trialLimiter.clear();
   // 對局中切換模式須重新開局，避免繞過雙人教學鎖定
   if (hadMoves) {
     game = new Game();
+    twoPlayerGameStarted = false;
     gameTeachingTwo = teachingTwo;
     gameDifficultyLevel = difficultyByProfile[profile];
-    trialLimiter.clear();
   }
   save();
   render();
@@ -1062,12 +1192,16 @@ profileSelect.addEventListener('change', () => {
 
 teachingCheckbox.addEventListener('change', () => {
   if (mode === 'two') {
-    if (game.moves.length > 0) { render(); return; } // 雙人開局後鎖定
+    if (twoPlayerGameStarted) { render(); return; } // 雙人開局後鎖定，悔棋不解鎖
     teachingTwo = teachingCheckbox.checked;
     gameTeachingTwo = teachingTwo;
   } else {
     teachingAi = teachingCheckbox.checked;
   }
+  // 關教學（或改設定）取消教學搜尋，舊結果不得再出現候選圈；
+  // 只取消 teaching 用途，不誤取消正常 AI 走子搜尋
+  hintRequestSeq += 1;
+  if (cancelPendingWorker('teaching')) thinking = false;
   clearTeach();
   save();
   render();

@@ -15,7 +15,8 @@ export const PIECE_VALUES: Record<PieceType, number> = {
 export const CROSSED_PAWN_VALUE = 120;
 /** 淨損失門檻：約一隻過河兵以上才提醒 */
 export const DANGER_NET_THRESHOLD = 90;
-/** 候選步評分窗：引擎分數為厘兵（兵=100），300 ≈ 教學尺度 90 */
+/** 候選步評分窗：引擎分數為厘兵（兵=100），300 約 3 隻未過河兵，
+ * 換算教學尺度（未過河兵=60）約 180；數值維持 300 待實玩校準 */
 export const CANDIDATE_WINDOW_CP = 300;
 export const TRIAL_LIMIT_PER_TURN = 3;
 
@@ -80,21 +81,23 @@ export interface Danger {
   type: PieceType;
   severity: number;
   net: number | null;
-  reason: 'mate-in-one' | 'net-loss' | 'attacked-by-lower';
+  reason: 'mate-in-one' | 'net-loss';
 }
 
 /**
  * color（即將行棋、被教學的一方）的危險標記，最多 limit 處、嚴重優先。
- * 被將軍時不重複提醒；未過河兵不提醒；車／炮／馬被低價值棋攻擊也提醒。
+ * 被將軍時不重複提醒；未過河兵不提醒。提醒一律看交換淨損失是否達門檻，
+ * 不因攻擊者價值較低就繞過門檻（有保護的等價交換不誤報）。
+ * includeMate=false 供已自行判定一步殺的呼叫端避免重複搜尋。
  */
 export function detectDangers(
-  pos: Position, color: Color, limit = 2,
+  pos: Position, color: Color, limit = 2, includeMate = true,
 ): Danger[] {
   if (pos.side === color && isInCheck(pos, color)) return [];
   const enemy = opponent(color);
   const dangers: Danger[] = [];
 
-  if (mateInOneThreat(pos, color)) {
+  if (includeMate && mateInOneThreat(pos, color)) {
     const king = kingIndex(pos, color);
     if (king >= 0) {
       dangers.push({
@@ -114,22 +117,13 @@ export function detectDangers(
     const captures = legalCapturesTo(pos, square, enemy);
     if (captures.length === 0) continue; // 攻擊者被牽制等，實際吃不到
     const net = seeCapture(pos, square, enemy);
-    const value = pieceValue(piece, square);
-    const attackedByLower =
-      (piece.type === 'R' || piece.type === 'C' || piece.type === 'N') &&
-      captures.some((capture) => {
-        const attacker = pos.board[moveFrom(capture)]!;
-        return attacker.type !== 'K' && pieceValue(attacker, moveFrom(capture)) < value;
-      });
-    if ((net ?? -Infinity) < DANGER_NET_THRESHOLD && !attackedByLower) continue;
+    if ((net ?? -Infinity) < DANGER_NET_THRESHOLD) continue;
     dangers.push({
       square,
       type: piece.type,
-      severity: Math.max(net ?? 0, attackedByLower ? value - 60 : 0),
+      severity: net ?? 0,
       net,
-      reason: (net ?? -Infinity) >= DANGER_NET_THRESHOLD
-        ? 'net-loss'
-        : 'attacked-by-lower',
+      reason: 'net-loss',
     });
   }
 
@@ -255,11 +249,17 @@ export function evaluateTrial(pos: Position, move: Move): TrialEvaluation | null
   const dest = moveTo(move);
   if (isSquareAttacked(after, dest, enemy)) {
     const net = seeCapture(after, dest, enemy);
-    if ((net ?? -Infinity) >= DANGER_NET_THRESHOLD) {
-      triggers.push({ type: 'trial-piece', square: dest, net: net ?? undefined });
+    // 扣掉試走步本身吃到的子力（與 candidateBoost 口徑一致）：
+    // 等價換子或小換大即使被吃回，淨結果不虧就不觸發警告
+    const captured = pos.board[dest];
+    const capturedValue = captured ? pieceValue(captured, dest) : 0;
+    const effectiveNet = (net ?? -Infinity) - capturedValue;
+    if (effectiveNet >= DANGER_NET_THRESHOLD) {
+      triggers.push({ type: 'trial-piece', square: dest, net: effectiveNet });
     }
   }
-  for (const danger of detectDangers(after, mover, Infinity)) {
+  // 一步殺已在上方迴圈判定，不讓 detectDangers 再搜尋一次
+  for (const danger of detectDangers(after, mover, Infinity, false)) {
     if (danger.square === dest || danger.reason === 'mate-in-one') continue;
     if (PIECE_VALUES[danger.type] < PIECE_VALUES.N) continue;
     if ((danger.net ?? -Infinity) < DANGER_NET_THRESHOLD) continue;
@@ -329,6 +329,11 @@ export class TrialLimiter {
     return this.usedCount(positionId) >= this.limit;
   }
 
+  /** 清除單一局面的額度紀錄（悔棋回到該局面時可重新試走） */
+  clearPosition(positionId: string): void {
+    this.byPosition.delete(positionId);
+  }
+
   clear(): void {
     this.byPosition.clear();
   }
@@ -347,12 +352,16 @@ export function destinationAction(
 /** 教學列引導文案由階段即時產生，警告不殘留；額度常駐顯示 x/3 */
 export function teachingStageText(
   stage: TeachingStage, used = 0, responseText = '', limit = TRIAL_LIMIT_PER_TURN,
+  responsePending = false,
 ): string {
   if (stage === 'idle') return '';
   const quota = `試走 ${used}/${limit}`;
   const exhausted = used >= limit;
   if (stage === 'trial') {
-    const lead = responseText || '未發現立即威脅，可就走這步或換一步試';
+    // 已偵測到威脅、等引擎回應箭頭時不得顯示「未發現立即威脅」
+    const lead = responsePending
+      ? '分析對手回應中…'
+      : responseText || '未發現立即威脅，可就走這步或換一步試';
     return exhausted
       ? `${lead}・${quota} 已用完，點其他目的地直接走子`
       : `${lead}・${quota}`;

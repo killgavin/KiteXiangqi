@@ -31,10 +31,33 @@ test('父子共用：使用者預設分開記難度、教學模式取代建議�
   assert.match(html, /id="teachingCheckbox"/);
   assert.doesNotMatch(html, /allowHintCheckbox/);
   assert.match(main, /difficultyByProfile\[profile\] = difficultyLevel/);
-  assert.match(main, /teachingCheckbox\.disabled = mode === 'two' && game\.moves\.length > 0/);
+  assert.match(main, /teachingCheckbox\.disabled = mode === 'two' && twoPlayerGameStarted/);
   assert.match(main, /切換模式已重新開局/);
   // 固定五格按鈕槽位
   for (const id of ['hintBtn', 'confirmTrialBtn', 'retryTrialBtn', 'cancelHintBtn', 'undoBtn']) {
     assert.match(html, new RegExp(`id="${id}"`));
   }
+});
+
+test('複審修正：Worker 單一請求取消、雙人鎖定、試走裁決與回應箭頭', () => {
+  // 同時只允許一個引擎請求，取消清計時器且可限定用途不誤殺 AI
+  assert.match(main, /cancelPendingWorker\('teaching'\)/);
+  assert.match(main, /clearTimeout\(request\.timer\)/);
+  assert.match(main, /pendingRequest !== pending/); // 逾時只殺目前請求
+  assert.doesNotMatch(main, /pendingResolve/);
+  // 關教學遞增提示序號，舊搜尋結果不得套用
+  assert.match(main, /seq !== hintRequestSeq/);
+  // 雙人教學鎖定用獨立開局狀態，悔棋回零步不解鎖
+  assert.match(main, /twoPlayerGameStarted = true/);
+  assert.doesNotMatch(main, /teachingCheckbox\.disabled = mode === 'two' && game\.moves\.length/);
+  // 試走先經 clone 歷史裁決，非 ongoing 不顯示對手回應
+  assert.match(main, /game\.clone\(\)/);
+  assert.match(main, /此步會觸發重複局面處理/);
+  // 對手回應箭頭有箭頭尖端、終點外圈不被棋子遮
+  assert.match(main, /url\(#responseArrow\)/);
+  // 試走將軍圈依預覽局面判定
+  assert.match(main, /isInCheck\(pos, pos\.side\)/);
+  // 悔棋清該局面額度、切模式清全部額度
+  assert.match(main, /trialLimiter\.clearPosition\(positionId\(\)\)/);
+  assert.match(main, /切換模式一律清除試走額度/);
 });

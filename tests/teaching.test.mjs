@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseFen, indexOf } from '../dist/src/core/board.js';
+import { Game } from '../dist/src/core/game.js';
 import {
   TrialLimiter, chooseResponseArrow, destinationAction, detectDangers,
   evaluateTrial, seeCapture, selectCandidates, teachingStageText,
@@ -92,4 +93,46 @@ test('試走限次：3 個不同目的地、重試免費、耗盡後直接走子
   assert.match(teachingStageText('candidates', 3), /已用完，點目的地直接走子/);
   assert.match(teachingStageText('candidates', 1), /試走 1\/3/);
   assert.equal(teachingStageText('idle', 0), '');
+});
+
+test('複審 P1-03：有保護等價交換不因攻擊者較低價值誤報', () => {
+  // 紅炮被黑馬攻擊、紅車保護，SEE 淨損失僅 30 < 門檻 90，不提醒
+  const p = pos('4k4/9/9/2n6/4C4/9/4R4/9/9/4K4 w - - 0 1');
+  assert.equal(seeCapture(p, indexOf(4, 5), 'black'), 30);
+  assert.equal(detectDangers(p, 'red').length, 0);
+});
+
+test('複審 P1-04：試走經歷史裁決會進入 needs-decision', () => {
+  const game = new Game('3k5/9/9/9/r8/9/9/9/9/R4K3 b - - 0 1');
+  for (const move of ['d9e9', 'a0a1', 'e9d9', 'a1a0', 'd9e9', 'a0a1', 'e9d9']) {
+    game.move(move);
+  }
+  const trial = game.clone();
+  assert.equal(trial.move('a1a0').kind, 'needs-decision');
+  assert.equal(game.moves.length, 7); // clone 試走不影響原棋局
+});
+
+test('試走吃子扣抵：小換大被吃回不觸發警告', () => {
+  // 紅炮隔炮架吃黑車（600），黑車吃回紅炮（300），淨賺不警告
+  const p = pos('3k5/9/9/9/r3r4/3Pp4/9/4C4/9/1P1K5 w - - 0 1');
+  const evaluation = evaluateTrial(p, 'e2e5');
+  assert.equal(evaluation.triggers.some((t) => t.type === 'trial-piece'), false);
+  assert.equal(evaluation.triggers.length, 0);
+});
+
+test('試走額度：悔棋清除該局面紀錄後可重新試走', () => {
+  const limiter = new TrialLimiter();
+  limiter.tryUse('p1', 10);
+  limiter.tryUse('p1', 11);
+  limiter.tryUse('p1', 12);
+  assert.equal(limiter.exhausted('p1'), true);
+  limiter.clearPosition('p1');
+  assert.equal(limiter.usedCount('p1'), 0);
+  assert.equal(limiter.tryUse('p1', 13).ok, true);
+});
+
+test('試走威脅分析中文案不宣稱未發現威脅', () => {
+  const text = teachingStageText('trial', 1, '', 3, true);
+  assert.match(text, /分析對手回應中/);
+  assert.doesNotMatch(text, /未發現立即威脅/);
 });
