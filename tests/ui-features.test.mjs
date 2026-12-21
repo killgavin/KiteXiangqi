@@ -61,3 +61,15 @@ test('複審修正：Worker 單一請求取消、雙人鎖定、試走裁決與�
   assert.match(main, /trialLimiter\.clearPosition\(positionId\(\)\)/);
   assert.match(main, /切換模式一律清除試走額度/);
 });
+
+test('第二輪小建議：試走序號、取消不補畫、無著法切模式重設雙人鎖定', () => {
+  // 每次 startTrial 遞增序號，背景回呼驗序號（重試同一步舊回呼失效）
+  assert.match(main, /const seq = \+\+trialSeq/);
+  assert.match(main, /seq !== trialSeq/);
+  // 被取消（response null）直接 return，不補畫靜態箭頭；逾時/失敗回 error 物件仍可 fallback
+  assert.match(main, /if \(response === null\)\s*return;/);
+  // 無著法切模式重設 twoPlayerGameStarted（雙人悔棋回 0 步切走再切回不鎖死）
+  assert.match(main, /無著法切模式/);
+  const modeHandler = main.slice(main.indexOf("modeSelect.addEventListener"));
+  assert.match(modeHandler, /else \{[\s\S]*?twoPlayerGameStarted = false;/);
+});

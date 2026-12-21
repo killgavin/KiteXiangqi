@@ -104,10 +104,14 @@ const teach: TeachState = {
   responseArrow: null, responseText: '', responsePending: false, trialArrow: false,
 };
 const trialLimiter = new TrialLimiter();
+/** 試走序號：每次 startTrial 遞增，背景回應回呼驗序號，
+ * 快速重試完全相同一步時舊回呼不得影響新試走狀態 */
+let trialSeq = 0;
 let dangersCache: { key: string; value: Danger[] } = { key: '', value: [] };
 let dangerFlashKey = '';
 
 function clearTeach(): void {
+  trialSeq += 1; // 失效任何進行中的試走背景回呼
   teach.stage = 'idle';
   teach.candidates = [];
   teach.trialMove = null;
@@ -522,7 +526,9 @@ function startTrial(move: Move): void {
     void maybeAiMove();
     return;
   }
-  // 換一步試走先取消上一試走的背景回應搜尋，避免舊請求干擾新請求
+  // 換一步試走先取消上一試走的背景回應搜尋，避免舊請求干擾新請求；
+  // 序號遞增讓舊回呼（即使試走同一步）驗序號後直接失效
+  const seq = ++trialSeq;
   cancelPendingWorker('teaching');
   if (teach.stage !== 'trial') teach.returnStage = teach.stage;
   teach.stage = 'trial';
@@ -563,7 +569,10 @@ function startTrial(move: Move): void {
     const response = await requestWorker(
       'candidates', HINT_DEPTH, HINT_TIME_MS, toFen(evaluation.after), 'teaching',
     );
-    if (teach.stage !== 'trial' || teach.trialMove !== token.move ||
+    // response 為 null 代表被取消（逾時／失敗回 error 物件）：取消端已處理
+    // 文案與狀態，這裡直接 return，不補畫靜態箭頭、不覆寫狀態
+    if (response === null) return;
+    if (seq !== trialSeq || teach.stage !== 'trial' || teach.trialMove !== token.move ||
         positionId() !== token.posId || game.moves.length !== token.moves ||
         !teachingOn()) return;
     teach.responsePending = false;
@@ -1174,6 +1183,10 @@ modeSelect.addEventListener('change', () => {
     twoPlayerGameStarted = false;
     gameTeachingTwo = teachingTwo;
     gameDifficultyLevel = difficultyByProfile[profile];
+  } else {
+    // 無著法切模式（例如雙人悔棋回 0 步後切走再切回）：重設雙人鎖定，
+    // 教學開關不應 disabled 到按新局；save() 會存續
+    twoPlayerGameStarted = false;
   }
   save();
   render();
