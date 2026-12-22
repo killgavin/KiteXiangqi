@@ -1,6 +1,6 @@
 // KiteXiangqi Service Worker：網路優先、失敗用快取，避免使用者卡在舊版。
 // 改版時把 CACHE 版本號 +1，舊快取會在 activate 時清掉。
-const CACHE = 'kite-xiangqi-v2';
+const CACHE = 'kite-xiangqi-v3';
 const CORE = [
   './',
   './index.html',
