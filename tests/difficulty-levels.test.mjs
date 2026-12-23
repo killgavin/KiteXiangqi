@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { START_FEN, parseFen } from '../dist/src/core/board.js';
 import {
   DIFFICULTY_LEVELS, difficultyByLevel, migrateDifficultyLevel,
+  resolveSavedDifficultyLevel,
 } from '../dist/src/core/difficulty.js';
 import { bookMoves, pickBookMove } from '../dist/src/core/opening-book.js';
 
@@ -70,4 +71,44 @@ test('預設難度為新手（index.html 選項與 main.ts 初始值）', () => 
   );
   assert.ok(main.includes('let difficultyLevel = 1;'));
   assert.ok(main.includes('version: 2'));
+});
+
+test('單一難度遷移：舊雙人存檔取目前選的使用者那份', () => {
+  // 目前選 son：取 son 的 2，不取 dad 的 4，也不取不一致的 difficultyLevel
+  assert.equal(resolveSavedDifficultyLevel({
+    version: 2, profile: 'son',
+    difficultyByProfile: { dad: 4, son: 2 }, difficultyLevel: 4,
+  }), 2);
+  // 目前選 dad：取 dad 的 4
+  assert.equal(resolveSavedDifficultyLevel({
+    version: 2, profile: 'dad',
+    difficultyByProfile: { dad: 4, son: 2 }, difficultyLevel: 2,
+  }), 4);
+  // profile 無效退回舊預設 dad 那份
+  assert.equal(resolveSavedDifficultyLevel({
+    version: 2, profile: 'nobody', difficultyByProfile: { dad: 3, son: 1 },
+  }), 3);
+  // 目前選的那份無效時退回 difficultyLevel，不整份丟棄
+  assert.equal(resolveSavedDifficultyLevel({
+    version: 2, profile: 'son',
+    difficultyByProfile: { dad: 4 }, difficultyLevel: 5,
+  }), 5);
+  // 舊四級雙人存檔：取目前選的那份再位移一級（舊 1 對應新 2）
+  assert.equal(resolveSavedDifficultyLevel({
+    version: 1, profile: 'son', difficultyByProfile: { dad: 3, son: 1 },
+  }), 2);
+});
+
+test('單一難度：記住前一次等級、無舊資料用預設', () => {
+  // 新格式只存 difficultyLevel，下次開啟沿用上次選的等級
+  assert.equal(resolveSavedDifficultyLevel({ version: 2, difficultyLevel: 4 }), 4);
+  assert.equal(resolveSavedDifficultyLevel({ version: 2, difficultyLevel: 1 }), 1);
+  // 無舊資料／欄位損壞退回現行預設新手（1）
+  assert.equal(resolveSavedDifficultyLevel({}), 1);
+  assert.equal(resolveSavedDifficultyLevel({ version: 2 }), 1);
+  assert.equal(resolveSavedDifficultyLevel({
+    version: 2, difficultyByProfile: '壞資料', difficultyLevel: '3',
+  }), 1);
+  // 舊四級單一難度存檔仍位移一級
+  assert.equal(resolveSavedDifficultyLevel({ version: 1, difficultyLevel: 2 }), 3);
 });

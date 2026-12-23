@@ -120,3 +120,85 @@ details { font-size: 0.9rem; line-height: 1.6; }
   }
   #panel { max-width: 560px; }
 }
+/* 浮動面板按鈕：只在雙人滿版（觸控裝置）出現，其餘版面完全不變 */
+#panelFabBtn { display: none; }
+/* 雙人對戰滿版：僅觸控裝置（coarse pointer）＋雙人模式（body.two-fullscreen，
+   由 main.ts 依模式與 matchMedia 切換）。桌面滑鼠與人機模式不受影響。
+   棋盤不貼螢幕邊緣：四邊至少留 --board-margin（手機約 12px、平板約 24–28px），
+   寬高比 840/930≈0.903，寬取 min(100vw−2×留白, (100dvh−2×留白)×0.903)
+   盡量大並置中，長邊方向的實際留白會更大；FAB 與回合標示落在角落留白區。
+   既有控制區（#panel，含搬入的教學列／五格按鈕／提示文字）改 fixed overlay，
+   由右下角半透明 ☰ 開關，展開後不自動收起、內容過長面板內部捲動。 */
+@media (pointer: coarse) {
+  body.two-fullscreen {
+    overflow: hidden;
+    height: 100dvh;
+    --board-margin: clamp(12px, 3vmin, 28px);
+  }
+  body.two-fullscreen header {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + var(--board-margin) / 2);
+    left: calc(env(safe-area-inset-left, 0px) + var(--board-margin) / 2);
+    z-index: 30;
+    padding: 0;
+    pointer-events: none;
+  }
+  body.two-fullscreen h1 { display: none; }
+  /* 回合標示：重用既有 #status，縮小變淡，浮在左上留白區 */
+  body.two-fullscreen #status {
+    font-size: 0.78rem;
+    opacity: 0.8;
+    background: rgba(250, 245, 236, 0.55);
+    padding: 0.15rem 0.45rem;
+    border-radius: 8px;
+    max-width: 72vw;
+  }
+  body.two-fullscreen main {
+    height: 100dvh;
+    padding: 0;
+    align-items: center;
+    justify-content: center;
+  }
+  body.two-fullscreen #boardWrap {
+    flex: none;
+    width: min(calc(100vw - 2 * var(--board-margin)), calc((100dvh - 2 * var(--board-margin)) * 0.903));
+    max-width: none;
+  }
+  /* 不再貼邊，沿用一般版面的圓角與陰影，不另覆寫 */
+  body.two-fullscreen #panel {
+    position: fixed;
+    right: var(--board-margin);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + var(--board-margin) / 2 + 44px + 0.5rem);
+    z-index: 40;
+    flex: none;
+    width: min(92vw, 380px);
+    max-width: none;
+    max-height: 50dvh; /* 限高約五成畫面，展開時上方棋盤仍可見，內容內部捲動 */
+    overflow-y: auto;
+    box-shadow: 0 4px 24px rgba(60, 40, 10, 0.35);
+  }
+  body.two-fullscreen:not(.panel-open) #panel { display: none; }
+  body.two-fullscreen .teaching-bar { margin-top: 0; }
+  body.two-fullscreen .quick-actions button { font-size: 0.85rem; }
+  body.two-fullscreen #panelFabBtn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: fixed;
+    /* 貼角落留白區：偏移取留白的一半，盡量不壓到棋盤 */
+    right: calc(env(safe-area-inset-right, 0px) + var(--board-margin) / 2);
+    bottom: calc(env(safe-area-inset-bottom, 0px) + var(--board-margin) / 2);
+    z-index: 50;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    min-height: 44px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(43, 33, 24, 0.45);
+    color: #fff;
+    font-size: 1.15rem;
+    line-height: 1;
+  }
+}

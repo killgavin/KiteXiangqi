@@ -23,11 +23,11 @@
 <main>
   <section id="boardWrap" aria-label="棋盤">
     <div id="board"></div>
-    <div class="teaching-bar">
+    <div class="teaching-bar" id="teachingBar">
       <span id="teachingLabel">教學：開</span>
       <span id="teachingStage"></span>
     </div>
-    <div class="quick-actions">
+    <div class="quick-actions" id="quickActions">
       <button id="hintBtn" type="button">提示</button>
       <button id="confirmTrialBtn" type="button">就走這步</button>
       <button id="retryTrialBtn" type="button">換一步試</button>
@@ -48,12 +48,6 @@
         <select id="colorSelect">
           <option value="red">執紅先行</option>
           <option value="black">執黑後行</option>
-        </select>
-      </label>
-      <label>使用者
-        <select id="profileSelect">
-          <option value="dad">爸爸</option>
-          <option value="son">兒子</option>
         </select>
       </label>
       <label>難度
@@ -90,6 +84,7 @@
     </details>
   </aside>
 </main>
+<button id="panelFabBtn" type="button" aria-label="開啟或收起控制面板" aria-expanded="false" aria-controls="panel">☰</button>
 <script type="module" src="./src/ui/main.js"></script>
 </body>
 </html>

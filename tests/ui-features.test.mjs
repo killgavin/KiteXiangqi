@@ -1,4 +1,4 @@
-// 移動顯示與父子共用：動畫／標示／建議步開關／難度分開記的產物檢查
+// 移動顯示與單一難度設定：動畫／標示／建議步開關／難度記住上次的產物檢查
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -24,13 +24,17 @@ test('電腦走子滑動動畫：狀態先套用、只移動圖層、可取消�
   assert.match(main, /animating\?\.id !== current\.id/); // 過期回呼防護
 });
 
-test('父子共用：使用者預設分開記難度、教學模式取代建議步開關', () => {
-  assert.match(html, /id="profileSelect"/);
-  assert.match(html, /爸爸/);
-  assert.match(html, /兒子/);
+test('單一難度：無使用者切換、難度記住上次、教學模式取代建議步開關', () => {
+  assert.doesNotMatch(html, /id="profileSelect"/);
+  assert.doesNotMatch(html, /爸爸|兒子|父子/);
+  assert.doesNotMatch(main, /爸爸|兒子|父子|profileSelect|difficultyByProfile|gameDifficultyLevel/);
+  assert.match(html, /id="difficultySelect"/);
   assert.match(html, /id="teachingCheckbox"/);
   assert.doesNotMatch(html, /allowHintCheckbox/);
-  assert.match(main, /difficultyByProfile\[profile\] = difficultyLevel/);
+  // 選了難度直接生效（AI 步讀 difficultyLevel）並 save() 記住，下次開啟沿用
+  assert.match(main, /difficultyByLevel\(difficultyLevel\)/);
+  const handler = main.slice(main.indexOf("difficultySelect.addEventListener"));
+  assert.match(handler, /difficultyLevel = difficultyByLevel\(Number\(difficultySelect\.value\)\)\.level;\s*save\(\);/);
   assert.match(main, /teachingCheckbox\.disabled = mode === 'two' && twoPlayerGameStarted/);
   assert.match(main, /切換模式已重新開局/);
   // 固定五格按鈕槽位

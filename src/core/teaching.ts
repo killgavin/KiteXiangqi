@@ -1,7 +1,7 @@
 // 教學模式純邏輯（規格：2026-12-21 棋類教學模式，含西洋棋實玩修正）
 // 危險判定看交換後淨損失（SEE 類），不是單純被攻擊；炮架、馬腿、
 // 將帥照面、過河兵都由 board.ts 的合法步生成自然納入。
-// 設計不分父子；覆盤／開局名稱／一步殺不做。
+// 教學開關獨立於難度；覆盤／開局名稱／一步殺不做。
 
 import {
   Color, Move, Piece, PieceType, Position, applyMove, isInCheck, isSquareAttacked,

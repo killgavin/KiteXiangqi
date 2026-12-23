@@ -69,6 +69,27 @@ export function migrateDifficultyLevel(
   return 1;
 }
 
+/**
+ * 單一難度設定解析（純函式）：難度只記前一次使用的等級。
+ * 舊存檔若有雙人各自難度（difficultyByProfile）與目前選的使用者（profile），
+ * 取目前選的那一份當單一難度（profile 無效時退回舊預設 dad）；
+ * 該份無效或無舊雙人資料時用 difficultyLevel；都沒有退回預設新手（1）。
+ * 舊四級存檔（version 1）的位移一併由 migrateDifficultyLevel 處理。
+ */
+export function resolveSavedDifficultyLevel(
+  saved: Record<string, unknown>,
+): number {
+  const byProfile = saved.difficultyByProfile;
+  if (byProfile && typeof byProfile === 'object' && !Array.isArray(byProfile)) {
+    const key = saved.profile === 'son' ? 'son' : 'dad';
+    const chosen = (byProfile as Record<string, unknown>)[key];
+    if (typeof chosen === 'number' && Number.isFinite(chosen)) {
+      return migrateDifficultyLevel(chosen, saved.version);
+    }
+  }
+  return migrateDifficultyLevel(saved.difficultyLevel, saved.version);
+}
+
 export interface ScoredMove {
   move: Move;
   score: number;

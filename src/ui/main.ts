@@ -11,7 +11,7 @@ import {
 } from '../core/game.js';
 import { toChineseNotation } from '../core/notation.js';
 import {
-  difficultyByLevel, migrateDifficultyLevel, pickCandidate,
+  difficultyByLevel, pickCandidate, resolveSavedDifficultyLevel,
 } from '../core/difficulty.js';
 import { bookMoves } from '../core/opening-book.js';
 import {
@@ -52,30 +52,31 @@ const ioText = el<HTMLTextAreaElement>('ioText');
 const drawBtn = el<HTMLButtonElement>('drawBtn');
 const hintBtn = el<HTMLButtonElement>('hintBtn');
 const undoBtn = el<HTMLButtonElement>('undoBtn');
-const profileSelect = el<HTMLSelectElement>('profileSelect');
 const teachingCheckbox = el<HTMLInputElement>('teachingCheckbox');
 const teachingLabel = el<HTMLSpanElement>('teachingLabel');
 const teachingStageEl = el<HTMLSpanElement>('teachingStage');
 const confirmTrialBtn = el<HTMLButtonElement>('confirmTrialBtn');
 const retryTrialBtn = el<HTMLButtonElement>('retryTrialBtn');
 const cancelHintBtn = el<HTMLButtonElement>('cancelHintBtn');
+const boardWrapEl = el<HTMLElement>('boardWrap');
+const panelEl = el<HTMLElement>('panel');
+const teachingBarEl = el<HTMLDivElement>('teachingBar');
+const quickActionsEl = el<HTMLDivElement>('quickActions');
+const panelFabBtn = el<HTMLButtonElement>('panelFabBtn');
 
 let game = new Game();
 let mode: Mode = 'ai';
 let humanColor: Color = 'red';
-let difficultyLevel = 1; // 預設新手（試玩回饋：新手過不了舊休閒）；已存選擇在 load() 還原（含舊四級遷移）
-/** 進行中棋局實際使用的難度；中途調整另一人設定只存下一局偏好、不改本局 */
-let gameDifficultyLevel = 1;
+/** 單一難度設定：只記前一次使用的等級，選了存 localStorage、下次開啟沿用，
+ * 中途調整直接生效（下一個電腦步即用新等級）。預設新手（試玩回饋：新手過不了舊休閒）；
+ * 已存選擇在 load() 還原（含舊雙人存檔與舊四級遷移） */
+let difficultyLevel = 1;
 let flipped = false;
 let selected: number | null = null;
 let thinking = false;
 /** AI 無步可走（所有候選都被裁決過濾）時提示協議和棋／悔棋，不卡死 */
 let aiNoMove = false;
-/** 父子共用：爸爸／兒子各自記難度（localStorage 本機預設，不用帳號） */
-type Profile = 'dad' | 'son';
-let profile: Profile = 'dad';
-const difficultyByProfile: Record<Profile, number> = { dad: 1, son: 1 };
-/** 教學模式開／關（獨立於難度、不分父子）：人機預設開可中途改；
+/** 教學模式開／關（獨立於難度）：人機預設開可中途改；
  * 雙人預設關、開局前決定並鎖定；兩模式各記一份偏好 */
 let teachingAi = true;
 let teachingTwo = false;
@@ -87,6 +88,49 @@ let twoPlayerGameStarted = false;
 function teachingOn(): boolean {
   return mode === 'ai' ? teachingAi : gameTeachingTwo;
 }
+
+// ---------- 雙人對戰滿版＋浮動面板（僅觸控裝置） ----------
+// 雙人模式＋coarse pointer 才滿版：棋盤盡量大但四邊留白、控制全收進浮動面板，
+// 由右下角 ☰ 開關。桌面滑鼠（fine pointer）與人機模式版面完全不變。
+// 面板重用既有 DOM 節點：進入滿版把教學列／五格按鈕／提示文字搬進 #panel
+// 最上方，離開時搬回棋盤下方原位，不複製按鈕、無狀態同步問題。
+const coarsePointerQuery = window.matchMedia('(pointer: coarse)');
+let twoFullscreen = false;
+
+function setPanelOpen(open: boolean): void {
+  document.body.classList.toggle('panel-open', open);
+  panelFabBtn.setAttribute('aria-expanded', String(open));
+}
+
+function updateTwoFullscreen(): void {
+  const on = mode === 'two' && coarsePointerQuery.matches;
+  if (on === twoFullscreen) return;
+  twoFullscreen = on;
+  document.body.classList.toggle('two-fullscreen', on);
+  if (on) {
+    panelEl.prepend(teachingBarEl, quickActionsEl, hintTextEl);
+  } else {
+    boardWrapEl.append(teachingBarEl, quickActionsEl, hintTextEl);
+    setPanelOpen(false);
+  }
+}
+
+panelFabBtn.addEventListener('click', () => {
+  setPanelOpen(!document.body.classList.contains('panel-open'));
+});
+// 點面板外收起；面板展開後不自動收起（教學流程要用），由使用者自己收
+document.addEventListener('click', (event) => {
+  if (!twoFullscreen || !document.body.classList.contains('panel-open')) return;
+  const target = event.target as Node;
+  if (!panelEl.contains(target) && !panelFabBtn.contains(target)) {
+    setPanelOpen(false);
+  }
+});
+document.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') setPanelOpen(false);
+});
+// 接上／拔掉滑鼠等指標型態改變時即時進出滿版
+coarsePointerQuery.addEventListener('change', updateTwoFullscreen);
 
 interface TeachState {
   stage: TeachingStage;
@@ -195,9 +239,6 @@ function save(): void {
       mode,
       humanColor,
       difficultyLevel,
-      profile,
-      difficultyByProfile,
-      gameDifficultyLevel,
       teachingAi,
       teachingTwo,
       gameTeachingTwo,
@@ -220,28 +261,20 @@ function load(): void {
     if (saved.humanColor === 'red' || saved.humanColor === 'black') {
       humanColor = saved.humanColor;
     }
-    // 舊四級存檔（version 1）難度語意位移一級，遷移後存回 version 2
-    difficultyLevel = migrateDifficultyLevel(saved.difficultyLevel, saved.version);
-    if (saved.profile === 'dad' || saved.profile === 'son') profile = saved.profile;
-    const byProfile = saved.difficultyByProfile as Record<string, unknown> | undefined;
-    if (byProfile && typeof byProfile === 'object') {
-      difficultyByProfile.dad = migrateDifficultyLevel(byProfile.dad, saved.version);
-      difficultyByProfile.son = migrateDifficultyLevel(byProfile.son, saved.version);
-      difficultyLevel = difficultyByProfile[profile];
-    } else {
-      difficultyByProfile[profile] = difficultyLevel;
-    }
+    // 單一難度：舊雙人存檔取目前選的使用者那份、舊四級存檔位移一級，
+    // 遷移後下次 save() 只存 difficultyLevel（舊欄位自然消失）
+    difficultyLevel = resolveSavedDifficultyLevel(saved);
     // 教學設定遷移：舊 allowHintTwo 視為雙人教學偏好
     teachingAi = saved.teachingAi !== false;
     teachingTwo = saved.teachingTwo === true || saved.allowHintTwo === true;
     gameTeachingTwo = typeof saved.gameTeachingTwo === 'boolean'
       ? saved.gameTeachingTwo
       : teachingTwo;
-    gameDifficultyLevel = typeof saved.gameDifficultyLevel === 'number'
-      ? difficultyByLevel(saved.gameDifficultyLevel).level
-      : difficultyLevel;
     flipped = saved.flipped === true;
-    const result = deserializeGame(JSON.stringify(saved.game ?? {}));
+    // 舊存檔的 profile 等欄位一律忽略，不影響進行中棋局載入
+    const gameData = { ...((saved.game ?? {}) as Record<string, unknown>) };
+    delete gameData.profile;
+    const result = deserializeGame(JSON.stringify(gameData));
     game = result.game;
     twoPlayerGameStarted = typeof saved.twoPlayerGameStarted === 'boolean'
       ? saved.twoPlayerGameStarted
@@ -430,7 +463,7 @@ async function maybeAiMove(): Promise<void> {
   thinking = true;
   render();
 
-  const difficulty = difficultyByLevel(gameDifficultyLevel);
+  const difficulty = difficultyByLevel(difficultyLevel);
   // 開局庫優先，依難度限縮（新手不用庫、入門前 6、休閒前 12、進階／高手前 20 半步）；
   // 庫步經裁決層過濾
   const book = game.filterAiCandidates(
@@ -1100,7 +1133,6 @@ function resetGame(newGame: Game): void {
   // 新局解除雙人教學鎖定；匯入已有著法的棋局視為已開始、維持鎖定
   twoPlayerGameStarted = newGame.moves.length > 0;
   gameTeachingTwo = teachingTwo;
-  gameDifficultyLevel = difficultyByProfile[profile];
   trialLimiter.clear();
   setMessage('');
   save();
@@ -1182,25 +1214,17 @@ modeSelect.addEventListener('change', () => {
     game = new Game();
     twoPlayerGameStarted = false;
     gameTeachingTwo = teachingTwo;
-    gameDifficultyLevel = difficultyByProfile[profile];
   } else {
     // 無著法切模式（例如雙人悔棋回 0 步後切走再切回）：重設雙人鎖定，
     // 教學開關不應 disabled 到按新局；save() 會存續
     twoPlayerGameStarted = false;
   }
+  // 切回人機恢復原版面；切到雙人（觸控裝置）進入滿版
+  updateTwoFullscreen();
   save();
   render();
   if (hadMoves) setMessage('切換模式已重新開局。');
   void maybeAiMove();
-});
-
-profileSelect.addEventListener('change', () => {
-  profile = profileSelect.value === 'son' ? 'son' : 'dad';
-  difficultyLevel = difficultyByProfile[profile];
-  difficultySelect.value = String(difficultyLevel);
-  if (game.moves.length === 0) gameDifficultyLevel = difficultyLevel;
-  save();
-  render();
 });
 
 teachingCheckbox.addEventListener('change', () => {
@@ -1230,9 +1254,8 @@ colorSelect.addEventListener('change', () => {
 });
 
 difficultySelect.addEventListener('change', () => {
+  // 單一設定直接生效並記住，下次開啟沿用前一次等級
   difficultyLevel = difficultyByLevel(Number(difficultySelect.value)).level;
-  difficultyByProfile[profile] = difficultyLevel;
-  if (game.moves.length === 0) gameDifficultyLevel = difficultyLevel;
   save();
   render();
 });
@@ -1273,7 +1296,8 @@ el<HTMLButtonElement>('importJsonBtn').addEventListener('click', () => {
 // ---------- 啟動 ----------
 
 load();
-profileSelect.value = profile;
+// 存檔是雙人模式時，觸控裝置重新整理後直接進入滿版
+updateTwoFullscreen();
 modeSelect.value = mode;
 colorSelect.value = humanColor;
 difficultySelect.value = String(difficultyLevel);
