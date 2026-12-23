@@ -52,6 +52,11 @@ main {
 #teachingStage { font-weight: 600; color: #7a3b00; }
 .danger-flash { animation: danger-flash 0.9s ease-out 1; }
 @keyframes danger-flash { 0%, 60% { opacity: 1; } 30% { opacity: 0.15; } 100% { opacity: 1; } }
+/* 減少動態：危險標記不閃爍（靜止圈＋驚嘆號照常顯示）；
+   電腦走子滑動動畫在 main.ts 依同一系統設定直接到位，上一手標示照常 */
+@media (prefers-reduced-motion: reduce) {
+  .danger-flash { animation: none; }
+}
 #hintBtn { background: var(--accent); border-color: var(--accent); color: #fff; }
 #hintText { min-height: 1.5em; margin: 0.4rem 0 0; font-weight: 600; color: #1d5c38; }
 #panel {
@@ -120,8 +125,8 @@ details { font-size: 0.9rem; line-height: 1.6; }
   }
   #panel { max-width: 560px; }
 }
-/* 浮動面板按鈕：只在雙人滿版（觸控裝置）出現，其餘版面完全不變 */
-#panelFabBtn { display: none; }
+/* 浮動面板按鈕與回合小標籤：只在雙人滿版（觸控裝置）出現，其餘版面完全不變 */
+#panelFabBtn, #turnIndicator { display: none; }
 /* 雙人對戰滿版：僅觸控裝置（coarse pointer）＋雙人模式（body.two-fullscreen，
    由 main.ts 依模式與 matchMedia 切換）。桌面滑鼠與人機模式不受影響。
    棋盤不貼螢幕邊緣：四邊至少留 --board-margin（手機約 12px、平板約 24–28px），
@@ -135,24 +140,24 @@ details { font-size: 0.9rem; line-height: 1.6; }
     height: 100dvh;
     --board-margin: clamp(12px, 3vmin, 28px);
   }
-  body.two-fullscreen header {
+  /* 標題列整列隱藏（完整狀態列已搬進面板）；左上只留回合小標籤短句 */
+  body.two-fullscreen header { display: none; }
+  body.two-fullscreen #turnIndicator {
+    display: block;
     position: fixed;
     top: calc(env(safe-area-inset-top, 0px) + var(--board-margin) / 2);
     left: calc(env(safe-area-inset-left, 0px) + var(--board-margin) / 2);
     z-index: 30;
-    padding: 0;
+    padding: 0.12rem 0.5rem;
+    border-radius: 999px;
+    background: rgba(250, 245, 236, 0.55);
+    color: rgba(43, 33, 24, 0.75);
+    font-size: 0.78rem;
+    font-weight: 700;
     pointer-events: none;
   }
-  body.two-fullscreen h1 { display: none; }
-  /* 回合標示：重用既有 #status，縮小變淡，浮在左上留白區 */
-  body.two-fullscreen #status {
-    font-size: 0.78rem;
-    opacity: 0.8;
-    background: rgba(250, 245, 236, 0.55);
-    padding: 0.15rem 0.45rem;
-    border-radius: 8px;
-    max-width: 72vw;
-  }
+  /* 完整狀態列在面板內（未吃子步數等），與提示文字間距對齊 */
+  body.two-fullscreen #panel #status { margin: 0.4rem 0 0.6rem; }
   body.two-fullscreen main {
     height: 100dvh;
     padding: 0;

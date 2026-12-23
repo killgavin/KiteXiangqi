@@ -60,6 +60,8 @@ const retryTrialBtn = el<HTMLButtonElement>('retryTrialBtn');
 const cancelHintBtn = el<HTMLButtonElement>('cancelHintBtn');
 const boardWrapEl = el<HTMLElement>('boardWrap');
 const panelEl = el<HTMLElement>('panel');
+const headerEl = document.querySelector('header') as HTMLElement;
+const turnIndicatorEl = el<HTMLDivElement>('turnIndicator');
 const teachingBarEl = el<HTMLDivElement>('teachingBar');
 const quickActionsEl = el<HTMLDivElement>('quickActions');
 const panelFabBtn = el<HTMLButtonElement>('panelFabBtn');
@@ -77,11 +79,12 @@ let thinking = false;
 /** AI 無步可走（所有候選都被裁決過濾）時提示協議和棋／悔棋，不卡死 */
 let aiNoMove = false;
 /** 教學模式開／關（獨立於難度）：人機預設開可中途改；
- * 雙人預設關、開局前決定並鎖定；兩模式各記一份偏好 */
+ * 雙人預設關、開局前決定並鎖定到終局，終局後可先設定下一局；
+ * 兩模式各記一份偏好，gameTeachingTwo 是本局鎖定值 */
 let teachingAi = true;
 let teachingTwo = false;
 let gameTeachingTwo = false;
-/** 雙人本局是否已開始（走過任一步）：教學開關鎖定到重新開局，
+/** 雙人本局是否已開始（走過任一步）：教學開關鎖定到終局，
  * 悔棋回到零步不解鎖，避免中途偷開教學 */
 let twoPlayerGameStarted = false;
 
@@ -92,8 +95,9 @@ function teachingOn(): boolean {
 // ---------- 雙人對戰滿版＋浮動面板（僅觸控裝置） ----------
 // 雙人模式＋coarse pointer 才滿版：棋盤盡量大但四邊留白、控制全收進浮動面板，
 // 由右下角 ☰ 開關。桌面滑鼠（fine pointer）與人機模式版面完全不變。
-// 面板重用既有 DOM 節點：進入滿版把教學列／五格按鈕／提示文字搬進 #panel
-// 最上方，離開時搬回棋盤下方原位，不複製按鈕、無狀態同步問題。
+// 面板重用既有 DOM 節點：進入滿版把教學列／五格按鈕／提示文字／完整狀態列
+// 搬進 #panel 最上方（未吃子步數等資訊在面板內仍看得到），畫面左上只留
+// 回合小標籤短句；離開時全部搬回原位，不複製節點、無狀態同步問題。
 const coarsePointerQuery = window.matchMedia('(pointer: coarse)');
 let twoFullscreen = false;
 
@@ -108,9 +112,10 @@ function updateTwoFullscreen(): void {
   twoFullscreen = on;
   document.body.classList.toggle('two-fullscreen', on);
   if (on) {
-    panelEl.prepend(teachingBarEl, quickActionsEl, hintTextEl);
+    panelEl.prepend(teachingBarEl, quickActionsEl, hintTextEl, statusEl);
   } else {
     boardWrapEl.append(teachingBarEl, quickActionsEl, hintTextEl);
+    headerEl.append(statusEl);
     setPanelOpen(false);
   }
 }
@@ -227,6 +232,20 @@ function isHumanTurn(): boolean {
 
 function gameOver(): boolean {
   return game.status().kind !== 'ongoing';
+}
+
+/** 真正終局（分出勝負或判和）；needs-decision 是暫停裁決、還能悔棋續弈，
+ * 不算終局：覆蓋確認照跳、雙人教學照鎖，避免中途改教學影響續弈 */
+function gameFinished(): boolean {
+  const kind = game.status().kind;
+  return kind !== 'ongoing' && kind !== 'needs-decision';
+}
+
+/** 覆蓋保護（比照西洋棋）：有著法且未終局時，開新局／切模式先確認；
+ * 取消回傳 false，呼叫端保留原棋局與原設定。已終局或尚無著法直接放行 */
+function confirmOverwrite(question: string): boolean {
+  if (game.moves.length === 0 || gameFinished()) return true;
+  return window.confirm(question);
 }
 
 // ---------- 存局／續局 ----------
@@ -1075,6 +1094,22 @@ function renderStatus(): void {
         : '（達門檻僅提示協議和棋，不自動判和）');
   }
   statusEl.textContent = text;
+  // 雙人滿版左上回合小標籤：只留短句（輪到誰／將軍／終局結果），
+  // 完整狀態在面板內的狀態列；非滿版時 CSS 隱藏此標籤
+  turnIndicatorEl.textContent =
+    status.kind === 'checkmate'
+      ? `將死，${colorName(status.winner)}勝`
+      : status.kind === 'stalemate'
+        ? `困斃，${colorName(status.winner)}勝`
+        : status.kind === 'perpetual-check-loss'
+          ? `${colorName(status.loser)}長將判負`
+          : status.kind === 'draw'
+            ? '和棋'
+            : status.kind === 'needs-decision'
+              ? '暫停裁決'
+              : teach.stage === 'trial'
+                ? '試走中'
+                : `輪到${colorName(game.sideToMove)}${status.inCheck ? '（將軍）' : ''}`;
   drawBtn.hidden = !(status.kind === 'needs-decision' || aiNoMove || noCaptureHint);
   undoBtn.disabled = game.moves.length === 0;
   hintBtn.disabled =
@@ -1089,10 +1124,14 @@ function renderStatus(): void {
     teach.stage, trialLimiter.usedCount(positionId()), teach.responseText,
     undefined, teach.responsePending,
   );
-  teachingCheckbox.checked = mode === 'two' && twoPlayerGameStarted
+  // 雙人教學鎖定：對局進行中鎖定（公平）；終局後解鎖，勾選顯示的是
+  // 下一局偏好 teachingTwo，本局鎖定值 gameTeachingTwo 不被改掉
+  const teachingLocked =
+    mode === 'two' && twoPlayerGameStarted && !gameFinished();
+  teachingCheckbox.checked = teachingLocked
     ? gameTeachingTwo
     : mode === 'two' ? teachingTwo : teachingAi;
-  teachingCheckbox.disabled = mode === 'two' && twoPlayerGameStarted;
+  teachingCheckbox.disabled = teachingLocked;
 
   const hint = teach.stage === 'arrow' || teach.trialArrow ? hintStore.current : null;
   hintTextEl.textContent = hint
@@ -1141,6 +1180,7 @@ function resetGame(newGame: Game): void {
 }
 
 el<HTMLButtonElement>('newBtn').addEventListener('click', () => {
+  if (!confirmOverwrite('目前棋局尚未結束，開新局會覆蓋它。確定嗎？')) return;
   resetGame(new Game());
 });
 
@@ -1204,6 +1244,11 @@ drawBtn.addEventListener('click', () => {
 });
 
 modeSelect.addEventListener('change', () => {
+  // 覆蓋保護：取消則選單回復原模式，原棋局與設定完全不動
+  if (!confirmOverwrite('目前棋局尚未結束，切換模式會重新開局並覆蓋它。確定嗎？')) {
+    modeSelect.value = mode;
+    return;
+  }
   const hadMoves = game.moves.length > 0;
   invalidateConditions();
   mode = modeSelect.value === 'two' ? 'two' : 'ai';
@@ -1229,9 +1274,12 @@ modeSelect.addEventListener('change', () => {
 
 teachingCheckbox.addEventListener('change', () => {
   if (mode === 'two') {
-    if (twoPlayerGameStarted) { render(); return; } // 雙人開局後鎖定，悔棋不解鎖
+    // 雙人對局進行中鎖定，悔棋回零步不解鎖；終局後解鎖先設定下一局
+    if (twoPlayerGameStarted && !gameFinished()) { render(); return; }
     teachingTwo = teachingCheckbox.checked;
-    gameTeachingTwo = teachingTwo;
+    // 終局後只存下一局偏好，不改本局鎖定值（悔棋續弈仍照本局教學）；
+    // 尚未開局時本局即將開始，兩者一起設定
+    if (!twoPlayerGameStarted) gameTeachingTwo = teachingTwo;
   } else {
     teachingAi = teachingCheckbox.checked;
   }

@@ -35,7 +35,7 @@ test('單一難度：無使用者切換、難度記住上次、教學模式取�
   assert.match(main, /difficultyByLevel\(difficultyLevel\)/);
   const handler = main.slice(main.indexOf("difficultySelect.addEventListener"));
   assert.match(handler, /difficultyLevel = difficultyByLevel\(Number\(difficultySelect\.value\)\)\.level;\s*save\(\);/);
-  assert.match(main, /teachingCheckbox\.disabled = mode === 'two' && twoPlayerGameStarted/);
+  assert.match(main, /teachingCheckbox\.disabled = teachingLocked/);
   assert.match(main, /切換模式已重新開局/);
   // 固定五格按鈕槽位
   for (const id of ['hintBtn', 'confirmTrialBtn', 'retryTrialBtn', 'cancelHintBtn', 'undoBtn']) {
