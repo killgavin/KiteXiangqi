@@ -78,12 +78,26 @@ let selected: number | null = null;
 let thinking = false;
 /** AI 無步可走（所有候選都被裁決過濾）時提示協議和棋／悔棋，不卡死 */
 let aiNoMove = false;
-/** 教學模式開／關（獨立於難度）：人機預設開可中途改；
- * 雙人預設關、開局前決定並鎖定到終局，終局後可先設定下一局；
- * 兩模式各記一份偏好，gameTeachingTwo 是本局鎖定值 */
+/** 教學模式開／關（獨立於難度，2026-12-26 Gavin 定案）：
+ * 照模式預設——人機全開、雙人全關；保留開關可手動改
+ * （人機對局中隨時可改；雙人開局前與終局後可改、對局中鎖定到終局）。
+ * 切換模式時回到該模式預設、覆蓋手動設定；同模式連續開新局保留手動設定。
+ * gameTeachingTwo 是雙人本局鎖定值，teachingTwo 是下一局偏好 */
 let teachingAi = true;
 let teachingTwo = false;
 let gameTeachingTwo = false;
+
+/** 切換模式時教學回到該模式預設（人機開、雙人關），覆蓋先前手動設定。
+ * 只在切模式呼叫：同模式開新局不呼叫（保留手動設定），
+ * 還原存檔不呼叫（進行中棋局照存檔），切模式確認取消不呼叫（原設定不變） */
+function resetTeachingToModeDefault(): void {
+  if (mode === 'ai') {
+    teachingAi = true;
+  } else {
+    teachingTwo = false;
+    gameTeachingTwo = false;
+  }
+}
 /** 雙人本局是否已開始（走過任一步）：教學開關鎖定到終局，
  * 悔棋回到零步不解鎖，避免中途偷開教學 */
 let twoPlayerGameStarted = false;
@@ -283,7 +297,8 @@ function load(): void {
     // 單一難度：舊雙人存檔取目前選的使用者那份、舊四級存檔位移一級，
     // 遷移後下次 save() 只存 difficultyLevel（舊欄位自然消失）
     difficultyLevel = resolveSavedDifficultyLevel(saved);
-    // 教學設定遷移：舊 allowHintTwo 視為雙人教學偏好
+    // 教學設定遷移：舊 allowHintTwo 視為雙人教學偏好。
+    // 還原存檔照存檔教學狀態，不被模式預設覆蓋（進行中棋局續局不變）
     teachingAi = saved.teachingAi !== false;
     teachingTwo = saved.teachingTwo === true || saved.allowHintTwo === true;
     gameTeachingTwo = typeof saved.gameTeachingTwo === 'boolean'
@@ -1169,7 +1184,9 @@ function render(): void {
 function resetGame(newGame: Game): void {
   invalidateConditions();
   game = newGame;
-  // 新局解除雙人教學鎖定；匯入已有著法的棋局視為已開始、維持鎖定
+  // 新局解除雙人教學鎖定；匯入已有著法的棋局視為已開始、維持鎖定。
+  // 同模式連續開局不回模式預設：teachingAi／teachingTwo 手動設定保留，
+  // 雙人終局後設定的下一局偏好在此套用為本局教學，不被預設洗掉
   twoPlayerGameStarted = newGame.moves.length > 0;
   gameTeachingTwo = teachingTwo;
   trialLimiter.clear();
@@ -1252,6 +1269,9 @@ modeSelect.addEventListener('change', () => {
   const hadMoves = game.moves.length > 0;
   invalidateConditions();
   mode = modeSelect.value === 'two' ? 'two' : 'ai';
+  // 切換模式教學回到該模式預設（人機全開、雙人全關），覆蓋手動設定；
+  // 確認取消已在上方 return，不會走到這裡，原教學設定不變
+  resetTeachingToModeDefault();
   // 切換模式一律清除試走額度，不帶入舊紀錄
   trialLimiter.clear();
   // 對局中切換模式須重新開局，避免繞過雙人教學鎖定
