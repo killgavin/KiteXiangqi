@@ -1,5 +1,5 @@
 // 對齊西洋棋四處（2026-12-23 Gavin 逐項定案）：確認保護、終局後教學勾選、
-// 減少動態、滿版回合小標籤。UI 行為以產物靜態斷言驗證（與既有 UI 測試同方式）。
+// 減少動態、滿版回合橫幅。UI 行為以產物靜態斷言驗證（與既有 UI 測試同方式）。
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -56,19 +56,20 @@ test('減少動態：電腦走子不播滑動、危險標記不閃爍，標示�
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*\.danger-flash \{ animation: none; \}/);
 });
 
-test('滿版回合小標籤：短句、半透明 pill、完整狀態搬進面板', () => {
-  assert.match(html, /<div id="turnIndicator" aria-live="polite"><\/div>/);
-  // 非滿版隱藏；滿版左上留白區 pill、不吃點擊
-  assert.match(css, /#panelFabBtn, #turnIndicator \{ display: none; \}/);
-  assert.match(css, /body\.two-fullscreen #turnIndicator \{[^}]*position: fixed;[^}]*border-radius: 999px;[^}]*background: rgba\(250, 245, 236, 0\.55\);[^}]*pointer-events: none;/);
-  // 短句文案：輪到誰＋將軍、終局結果、暫停裁決、試走中；不含未吃子長文字
-  assert.match(main, /`輪到\$\{colorName\(game\.sideToMove\)\}\$\{status\.inCheck \? '（將軍）' : ''\}`/);
-  assert.match(main, /turnIndicatorEl\.textContent =/);
-  const pillBlock = main.slice(
-    main.indexOf('turnIndicatorEl.textContent ='),
-    main.indexOf('drawBtn.hidden'),
+test('滿版回合橫幅：近側正向、遠側旋轉 180 度、完整狀態搬進面板', () => {
+  assert.match(html, /<div id="turnBannerNear" class="turn-banner turn-banner-near" aria-live="polite">/);
+  assert.match(html, /<div id="turnBannerFar" class="turn-banner turn-banner-far" aria-hidden="true">/);
+  assert.doesNotMatch(html, /turnIndicator/);
+  // 非滿版隱藏；滿版橫幅不吃點擊、遠側內層旋轉 180 度
+  assert.match(css, /#panelFabBtn, \.turn-banner \{ display: none; \}/);
+  assert.match(css, /body\.two-fullscreen \.turn-banner \{[^}]*position: fixed;[^}]*pointer-events: none;/);
+  assert.match(css, /body\.two-fullscreen \.turn-banner-far \.turn-banner-inner \{[^}]*transform: rotate\(180deg\);/);
+  // 橫幅文案不含未吃子長文字（完整狀態在面板內）
+  const bannerBlock = main.slice(
+    main.indexOf('function renderTurnBanners'),
+    main.indexOf('function renderStatus'),
   );
-  assert.doesNotMatch(pillBlock, /未吃子/);
+  assert.doesNotMatch(bannerBlock, /未吃子/);
   // 完整狀態列進出滿版搬移：進面板、離開搬回標題列
   assert.match(main, /panelEl\.prepend\(teachingBarEl, quickActionsEl, hintTextEl, statusEl\)/);
   assert.match(main, /headerEl\.append\(statusEl\)/);

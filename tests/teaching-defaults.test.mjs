@@ -82,6 +82,6 @@ test('手動開關保留：人機隨時可改、雙人進行中鎖定、終局�
   assert.match(handler, /if \(!twoPlayerGameStarted\)\s*gameTeachingTwo = teachingTwo;/);
 });
 
-test('SW 快取升 v6', () => {
-  assert.match(sw, /const CACHE = 'kite-xiangqi-v6'/);
+test('SW 快取升 v7', () => {
+  assert.match(sw, /const CACHE = 'kite-xiangqi-v7'/);
 });

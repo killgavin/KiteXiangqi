@@ -125,8 +125,8 @@ details { font-size: 0.9rem; line-height: 1.6; }
   }
   #panel { max-width: 560px; }
 }
-/* 浮動面板按鈕與回合小標籤：只在雙人滿版（觸控裝置）出現，其餘版面完全不變 */
-#panelFabBtn, #turnIndicator { display: none; }
+/* 浮動面板按鈕與回合橫幅：只在雙人滿版（觸控裝置）出現，其餘版面完全不變 */
+#panelFabBtn, .turn-banner { display: none; }
 /* 雙人對戰滿版：僅觸控裝置（coarse pointer）＋雙人模式（body.two-fullscreen，
    由 main.ts 依模式與 matchMedia 切換）。桌面滑鼠與人機模式不受影響。
    棋盤不貼螢幕邊緣：四邊至少留 --board-margin（手機約 12px、平板約 24–28px），
@@ -139,23 +139,82 @@ details { font-size: 0.9rem; line-height: 1.6; }
     overflow: hidden;
     height: 100dvh;
     --board-margin: clamp(12px, 3vmin, 28px);
+    --board-w: min(calc(100vw - 2 * var(--board-margin)), calc((100dvh - 2 * var(--board-margin)) * 0.903));
+    --board-h: calc(var(--board-w) / 0.903);
+    /* 頁面底色跟回合微變，餘光可辨換手；和棋／暫停裁決回中性紙色 */
+    transition: background-color 0.45s ease;
   }
-  /* 標題列整列隱藏（完整狀態列已搬進面板）；左上只留回合小標籤短句 */
+  body.two-fullscreen[data-turn="red"] { background: #fceee8; }
+  body.two-fullscreen[data-turn="black"] { background: #eeeef0; }
+  body.two-fullscreen[data-turn="neutral"] { background: var(--paper); }
+  /* 被將軍底色再深一階 */
+  body.two-fullscreen[data-turn="red"][data-check="true"] { background: #fce8e4; }
+  body.two-fullscreen[data-turn="black"][data-check="true"] { background: #e2e2e6; }
+  /* 標題列整列隱藏（完整狀態列已搬進面板）；回合改上下／左右留白大橫幅 */
   body.two-fullscreen header { display: none; }
-  body.two-fullscreen #turnIndicator {
-    display: block;
+  /* 回合橫幅（直向）：近側下留白正向、遠側上留白旋轉 180 度給對面看。
+     橫幅區高度＝棋盤上下實際留白，文字置中；近正方形視窗留白小時字級跟著縮，
+     不壓棋盤。不吃點擊，z-index 在面板（40）與 FAB（50）之下 */
+  body.two-fullscreen .turn-banner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + var(--board-margin) / 2);
-    left: calc(env(safe-area-inset-left, 0px) + var(--board-margin) / 2);
+    left: 0;
+    right: 0;
+    height: calc((100dvh - var(--board-h)) / 2);
     z-index: 30;
-    padding: 0.12rem 0.5rem;
-    border-radius: 999px;
-    background: rgba(250, 245, 236, 0.55);
-    color: rgba(43, 33, 24, 0.75);
-    font-size: 0.78rem;
-    font-weight: 700;
     pointer-events: none;
+    --turn-space: calc((100dvh - var(--board-h)) / 2);
   }
+  body.two-fullscreen .turn-banner-near {
+    bottom: env(safe-area-inset-bottom, 0px);
+  }
+  body.two-fullscreen .turn-banner-far {
+    top: env(safe-area-inset-top, 0px);
+  }
+  body.two-fullscreen .turn-banner-far .turn-banner-inner {
+    transform: rotate(180deg);
+  }
+  body.two-fullscreen .turn-banner-inner {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    padding: 0.18em 0.7em;
+    border-radius: 999px;
+    white-space: nowrap;
+    transition: background-color 0.3s ease, color 0.3s ease;
+  }
+  body.two-fullscreen .turn-dot {
+    width: 0.55em;
+    height: 0.55em;
+    border-radius: 50%;
+    flex: none;
+  }
+  /* 輪到的一方：36px 粗體＋同色圓點（留白不足時縮小）；等待方 26px 灰字、無圓點 */
+  body.two-fullscreen .turn-banner.is-active .turn-banner-inner,
+  body.two-fullscreen .turn-banner.is-neutral .turn-banner-inner {
+    font-size: clamp(18px, calc(var(--turn-space) * 0.42), 36px);
+    font-weight: 800;
+  }
+  body.two-fullscreen .turn-banner.is-waiting .turn-banner-inner {
+    font-size: clamp(15px, calc(var(--turn-space) * 0.32), 26px);
+    font-weight: 400;
+    color: #96918c;
+  }
+  body.two-fullscreen .turn-banner.is-waiting .turn-dot { display: none; }
+  body.two-fullscreen .turn-banner.color-red.is-active .turn-banner-inner { color: #c02020; }
+  body.two-fullscreen .turn-banner.color-black.is-active .turn-banner-inner { color: #1e1e1e; }
+  body.two-fullscreen .turn-banner.color-red .turn-dot { background: #c02020; }
+  body.two-fullscreen .turn-banner.color-black .turn-dot { background: #1e1e1e; }
+  body.two-fullscreen .turn-banner.is-neutral .turn-banner-inner { color: #6b5d4f; }
+  body.two-fullscreen .turn-banner.is-neutral .turn-dot { display: none; }
+  /* 被將軍：紅底圓角橫幅白字（兩方皆紅底，圓點改白） */
+  body.two-fullscreen .turn-banner.is-check .turn-banner-inner {
+    background: #c02020;
+    color: #fff;
+  }
+  body.two-fullscreen .turn-banner.is-check .turn-dot { background: #fff; }
   /* 完整狀態列在面板內（未吃子步數等），與提示文字間距對齊 */
   body.two-fullscreen #panel #status { margin: 0.4rem 0 0.6rem; }
   body.two-fullscreen main {
@@ -166,7 +225,7 @@ details { font-size: 0.9rem; line-height: 1.6; }
   }
   body.two-fullscreen #boardWrap {
     flex: none;
-    width: min(calc(100vw - 2 * var(--board-margin)), calc((100dvh - 2 * var(--board-margin)) * 0.903));
+    width: var(--board-w);
     max-width: none;
   }
   /* 不再貼邊，沿用一般版面的圓角與陰影，不另覆寫 */
@@ -205,5 +264,60 @@ details { font-size: 0.9rem; line-height: 1.6; }
     color: #fff;
     font-size: 1.15rem;
     line-height: 1;
+  }
+  /* 回合橫幅（橫向，方案 B 左右色塊）：留白在左右、上下只有窄條，
+     近側（下方玩家）放右側留白正向，遠側（上方玩家）放左側旋轉 180 度；
+     色塊置於留白垂直中央，FAB 在右下角不與色塊重疊 */
+  @media (orientation: landscape) {
+    body.two-fullscreen .turn-banner {
+      top: 0;
+      bottom: 0;
+      left: auto;
+      right: auto;
+      width: calc((100vw - var(--board-w)) / 2);
+      height: auto;
+      --turn-space: calc((100vw - var(--board-w)) / 2);
+    }
+    body.two-fullscreen .turn-banner-near {
+      right: env(safe-area-inset-right, 0px);
+      bottom: 0;
+    }
+    body.two-fullscreen .turn-banner-far {
+      left: env(safe-area-inset-left, 0px);
+      top: 0;
+    }
+    body.two-fullscreen .turn-banner-inner {
+      justify-content: center;
+      width: min(244px, calc(100% - 24px));
+      min-height: min(156px, calc(100dvh - 2 * var(--board-margin)));
+      padding: 0.6em 0.5em;
+      border-radius: 18px;
+      background: #f1f0ee;
+      text-align: center;
+    }
+    /* 輪到方色塊底色加深＋40px 粗體；等待方淡灰底＋30px 灰字（留白窄時縮小） */
+    body.two-fullscreen .turn-banner.is-active .turn-banner-inner,
+    body.two-fullscreen .turn-banner.is-neutral .turn-banner-inner {
+      font-size: clamp(20px, calc(var(--turn-space) * 0.17), 40px);
+    }
+    body.two-fullscreen .turn-banner.is-waiting .turn-banner-inner {
+      font-size: clamp(16px, calc(var(--turn-space) * 0.13), 30px);
+    }
+    body.two-fullscreen .turn-banner.color-red.is-active .turn-banner-inner {
+      background: #f8dcd0;
+    }
+    body.two-fullscreen .turn-banner.color-black.is-active .turn-banner-inner {
+      background: #dedee2;
+    }
+    /* 被將軍色塊紅底白字，覆蓋上方加深底色 */
+    body.two-fullscreen .turn-banner.is-check .turn-banner-inner {
+      background: #c02020;
+      color: #fff;
+    }
+  }
+  /* 減少動態：底色與橫幅不做過渡、無放大動畫，變色本身照常 */
+  @media (prefers-reduced-motion: reduce) {
+    body.two-fullscreen,
+    body.two-fullscreen .turn-banner-inner { transition: none; }
   }
 }

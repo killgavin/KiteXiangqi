@@ -61,7 +61,8 @@ const cancelHintBtn = el<HTMLButtonElement>('cancelHintBtn');
 const boardWrapEl = el<HTMLElement>('boardWrap');
 const panelEl = el<HTMLElement>('panel');
 const headerEl = document.querySelector('header') as HTMLElement;
-const turnIndicatorEl = el<HTMLDivElement>('turnIndicator');
+const turnBannerNearEl = el<HTMLDivElement>('turnBannerNear');
+const turnBannerFarEl = el<HTMLDivElement>('turnBannerFar');
 const teachingBarEl = el<HTMLDivElement>('teachingBar');
 const quickActionsEl = el<HTMLDivElement>('quickActions');
 const panelFabBtn = el<HTMLButtonElement>('panelFabBtn');
@@ -110,8 +111,9 @@ function teachingOn(): boolean {
 // 雙人模式＋coarse pointer 才滿版：棋盤盡量大但四邊留白、控制全收進浮動面板，
 // 由右下角 ☰ 開關。桌面滑鼠（fine pointer）與人機模式版面完全不變。
 // 面板重用既有 DOM 節點：進入滿版把教學列／五格按鈕／提示文字／完整狀態列
-// 搬進 #panel 最上方（未吃子步數等資訊在面板內仍看得到），畫面左上只留
-// 回合小標籤短句；離開時全部搬回原位，不複製節點、無狀態同步問題。
+// 搬進 #panel 最上方（未吃子步數等資訊在面板內仍看得到），回合改由上下／左右
+// 留白的大橫幅顯示（近側正向、遠側旋轉 180 度）；離開時全部搬回原位，
+// 不複製節點、無狀態同步問題。
 const coarsePointerQuery = window.matchMedia('(pointer: coarse)');
 let twoFullscreen = false;
 
@@ -1077,6 +1079,66 @@ function colorName(color: Color): string {
   return color === 'red' ? '紅方' : '黑方';
 }
 
+/** 雙人滿版回合橫幅：近側（直向下／橫向右）是棋盤下方玩家、文字正向；
+ * 遠側（直向上／橫向左）是上方玩家、CSS 旋轉 180 度給對面看。
+ * 上下方顏色跟隨翻轉（未翻轉紅下黑上，翻轉後黑下紅上）。
+ * 輪到的一方醒目（is-active）、等待方淡化；被將軍該方 is-check 紅底白字；
+ * 終局勝方 is-active 顯示「X方勝」、敗方淡化；和棋／暫停裁決兩側同短句、
+ * 底色中性。試走預覽中維持目前回合顯示，不另外標示試走。
+ * 頁面底色由 body[data-turn] 控制（只在滿版 CSS 生效），完整狀態在面板內。 */
+function renderTurnBanners(status: ReturnType<Game['status']>): void {
+  const nearColor: Color = flipped ? 'black' : 'red';
+  const farColor: Color = flipped ? 'red' : 'black';
+  let activeColor: Color | null = null;
+  let checkColor: Color | null = null;
+  let neutralText: string | null = null;
+  if (
+    status.kind === 'checkmate' ||
+    status.kind === 'stalemate' ||
+    status.kind === 'perpetual-check-loss'
+  ) {
+    activeColor = status.winner;
+  } else if (status.kind === 'draw') {
+    neutralText = '和棋';
+  } else if (status.kind === 'needs-decision') {
+    neutralText = '暫停裁決';
+  } else {
+    activeColor = game.sideToMove;
+    if (status.inCheck) checkColor = game.sideToMove;
+  }
+  const finished =
+    status.kind === 'checkmate' ||
+    status.kind === 'stalemate' ||
+    status.kind === 'perpetual-check-loss';
+  const paint = (bannerEl: HTMLDivElement, color: Color): void => {
+    const isActive = color === activeColor;
+    const isCheck = color === checkColor;
+    bannerEl.className =
+      `turn-banner ${bannerEl === turnBannerNearEl ? 'turn-banner-near' : 'turn-banner-far'}` +
+      ` color-${color}` +
+      (neutralText !== null
+        ? ' is-neutral'
+        : isActive
+          ? ' is-active'
+          : ' is-waiting') +
+      (isCheck ? ' is-check' : '');
+    const textEl = bannerEl.querySelector('.turn-banner-text') as HTMLSpanElement;
+    textEl.textContent =
+      neutralText ??
+      (isCheck
+        ? `${colorName(color)}被將軍`
+        : finished
+          ? isActive
+            ? `${colorName(color)}勝`
+            : colorName(color)
+          : `輪到${colorName(color)}`);
+  };
+  paint(turnBannerNearEl, nearColor);
+  paint(turnBannerFarEl, farColor);
+  document.body.dataset.turn = activeColor ?? 'neutral';
+  document.body.dataset.check = checkColor !== null ? 'true' : 'false';
+}
+
 function renderStatus(): void {
   const status = game.status();
   let text: string;
@@ -1109,22 +1171,9 @@ function renderStatus(): void {
         : '（達門檻僅提示協議和棋，不自動判和）');
   }
   statusEl.textContent = text;
-  // 雙人滿版左上回合小標籤：只留短句（輪到誰／將軍／終局結果），
-  // 完整狀態在面板內的狀態列；非滿版時 CSS 隱藏此標籤
-  turnIndicatorEl.textContent =
-    status.kind === 'checkmate'
-      ? `將死，${colorName(status.winner)}勝`
-      : status.kind === 'stalemate'
-        ? `困斃，${colorName(status.winner)}勝`
-        : status.kind === 'perpetual-check-loss'
-          ? `${colorName(status.loser)}長將判負`
-          : status.kind === 'draw'
-            ? '和棋'
-            : status.kind === 'needs-decision'
-              ? '暫停裁決'
-              : teach.stage === 'trial'
-                ? '試走中'
-                : `輪到${colorName(game.sideToMove)}${status.inCheck ? '（將軍）' : ''}`;
+  // 雙人滿版回合橫幅（近側正向、遠側旋轉 180 度）；非滿版時 CSS 隱藏，
+  // 完整狀態在面板內的狀態列
+  renderTurnBanners(status);
   drawBtn.hidden = !(status.kind === 'needs-decision' || aiNoMove || noCaptureHint);
   undoBtn.disabled = game.moves.length === 0;
   hintBtn.disabled =
