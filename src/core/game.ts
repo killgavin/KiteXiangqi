@@ -30,6 +30,7 @@ export type GameStatus =
   | { kind: 'stalemate'; winner: Color }
   | { kind: 'draw'; reason: 'repetition' | 'agreed' }
   | { kind: 'perpetual-check-loss'; loser: Color; winner: Color }
+  | { kind: 'resigned'; loser: Color; winner: Color }
   | {
       kind: 'needs-decision';
       reason: 'complex-repetition';
@@ -42,6 +43,8 @@ export interface GameJson {
   moves: Move[];
   /** 雙方協議和棋（舊版 JSON 無此欄位，讀取時視為 false） */
   agreedDraw?: boolean;
+  /** 認輸方（舊版 JSON 無此欄位，讀取時視為未認輸） */
+  resigned?: Color;
 }
 
 /** 棋局 JSON 匯入上限：文字長度與著法數，避免畸形超大輸入 */
@@ -55,6 +58,7 @@ export class Game {
   private positionKeys: string[];
   readonly moves: Move[] = [];
   private agreedDrawFlag = false;
+  private resignedColor: Color | null = null;
 
   constructor(initialFen: string = START_FEN) {
     this.initialFen = initialFen;
@@ -70,6 +74,23 @@ export class Game {
   /** 協議和棋（needs-decision 時由介面呼叫；納入棋局 JSON） */
   agreeDraw(): void {
     this.agreedDrawFlag = true;
+  }
+
+  get resigned(): Color | null {
+    return this.resignedColor;
+  }
+
+  /**
+   * 認輸（比照西洋棋）：對局進行中（含暫停裁決）可認輸，對方勝；
+   * 已終局或已認輸回傳 false 不改變狀態。納入棋局 JSON，
+   * 悔棋退步後清除認輸、可繼續下。
+   */
+  resign(color: Color): boolean {
+    if (color !== 'red' && color !== 'black') return false;
+    const kind = this.status().kind;
+    if (kind !== 'ongoing' && kind !== 'needs-decision') return false;
+    this.resignedColor = color;
+    return true;
   }
 
   get position(): Position {
@@ -107,6 +128,8 @@ export class Game {
     this.positions.pop();
     this.positionKeys.pop();
     this.agreedDrawFlag = false;
+    // 比照西洋棋：悔棋退步後清除認輸，回到認輸前繼續下
+    this.resignedColor = null;
     return true;
   }
 
@@ -120,6 +143,13 @@ export class Game {
   }
 
   status(): GameStatus {
+    if (this.resignedColor) {
+      return {
+        kind: 'resigned',
+        loser: this.resignedColor,
+        winner: opponent(this.resignedColor),
+      };
+    }
     const pos = this.position;
     const legal = legalMoves(pos);
     if (legal.length === 0) {
@@ -325,10 +355,12 @@ export class Game {
       positions: Position[];
       positionKeys: string[];
       agreedDrawFlag: boolean;
+      resignedColor: Color | null;
     };
     internals.positions = this.positions.slice();
     internals.positionKeys = this.positionKeys.slice();
     internals.agreedDrawFlag = this.agreedDrawFlag;
+    internals.resignedColor = this.resignedColor;
     game.moves.push(...this.moves);
     return game;
   }
@@ -340,6 +372,7 @@ export class Game {
       moves: [...this.moves],
     };
     if (this.agreedDrawFlag) json.agreedDraw = true;
+    if (this.resignedColor) json.resigned = this.resignedColor;
     return json;
   }
 
@@ -352,7 +385,9 @@ export class Game {
       throw new Error('棋局資料格式損壞');
     }
     // 欄位白名單驗證：未知欄位直接拒絕，畸形資料不進入棋局
-    const allowed = new Set(['version', 'initialFen', 'moves', 'agreedDraw']);
+    const allowed = new Set([
+      'version', 'initialFen', 'moves', 'agreedDraw', 'resigned',
+    ]);
     for (const key of Object.keys(json)) {
       if (!allowed.has(key)) throw new Error(`棋局資料有未知欄位：${key}`);
     }
@@ -371,6 +406,13 @@ export class Game {
     ) {
       throw new Error('棋局資料 agreedDraw 應為布林值');
     }
+    if (
+      json.resigned !== undefined &&
+      json.resigned !== 'red' &&
+      json.resigned !== 'black'
+    ) {
+      throw new Error('棋局資料 resigned 應為 red 或 black');
+    }
     const game = new Game(json.initialFen);
     for (const move of json.moves) {
       if (typeof move !== 'string' || !/^[a-i][0-9][a-i][0-9]$/.test(move)) {
@@ -379,6 +421,9 @@ export class Game {
       game.move(move);
     }
     if (json.agreedDraw) game.agreeDraw();
+    // 認輸在著法重播後套用；重播局面已終局時 resign 回 false、
+    // 不覆蓋原裁決結果
+    if (json.resigned) game.resign(json.resigned);
     return game;
   }
 }

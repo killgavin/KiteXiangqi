@@ -97,11 +97,11 @@ test('底色跟回合微變、被將軍加深一階、橫幅紅底白字', () =>
   assert.match(css, /body\.two-fullscreen \.turn-banner\.is-check \.turn-dot \{ background: #fff; \}/);
 });
 
-test('減少動態關閉過渡；非滿版橫幅隱藏、舊小標籤不殘留；SW 升 v7', () => {
+test('減少動態關閉過渡；非滿版橫幅隱藏、舊小標籤不殘留；SW 升 v8', () => {
   assert.match(css, /@media \(prefers-reduced-motion: reduce\) \{\s*body\.two-fullscreen,\s*body\.two-fullscreen \.turn-banner-inner \{ transition: none; \}/);
   assert.match(css, /#panelFabBtn, \.turn-banner \{ display: none; \}/);
   assert.doesNotMatch(html, /turnIndicator/);
   assert.doesNotMatch(main, /turnIndicator/);
   assert.doesNotMatch(css, /turnIndicator/);
-  assert.match(sw, /const CACHE = 'kite-xiangqi-v7'/);
+  assert.match(sw, /const CACHE = 'kite-xiangqi-v8'/);
 });

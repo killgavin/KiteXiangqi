@@ -50,6 +50,7 @@ const colorSelect = el<HTMLSelectElement>('colorSelect');
 const difficultySelect = el<HTMLSelectElement>('difficultySelect');
 const ioText = el<HTMLTextAreaElement>('ioText');
 const drawBtn = el<HTMLButtonElement>('drawBtn');
+const resignBtn = el<HTMLButtonElement>('resignBtn');
 const hintBtn = el<HTMLButtonElement>('hintBtn');
 const undoBtn = el<HTMLButtonElement>('undoBtn');
 const teachingCheckbox = el<HTMLInputElement>('teachingCheckbox');
@@ -1095,7 +1096,8 @@ function renderTurnBanners(status: ReturnType<Game['status']>): void {
   if (
     status.kind === 'checkmate' ||
     status.kind === 'stalemate' ||
-    status.kind === 'perpetual-check-loss'
+    status.kind === 'perpetual-check-loss' ||
+    status.kind === 'resigned'
   ) {
     activeColor = status.winner;
   } else if (status.kind === 'draw') {
@@ -1109,7 +1111,8 @@ function renderTurnBanners(status: ReturnType<Game['status']>): void {
   const finished =
     status.kind === 'checkmate' ||
     status.kind === 'stalemate' ||
-    status.kind === 'perpetual-check-loss';
+    status.kind === 'perpetual-check-loss' ||
+    status.kind === 'resigned';
   const paint = (bannerEl: HTMLDivElement, color: Color): void => {
     const isActive = color === activeColor;
     const isCheck = color === checkColor;
@@ -1148,6 +1151,8 @@ function renderStatus(): void {
     text = `困斃，${colorName(status.winner)}勝`;
   } else if (status.kind === 'perpetual-check-loss') {
     text = `${colorName(status.loser)}長將判負，${colorName(status.winner)}勝`;
+  } else if (status.kind === 'resigned') {
+    text = `${colorName(status.loser)}認輸，${colorName(status.winner)}勝`;
   } else if (status.kind === 'draw') {
     text = status.reason === 'agreed' ? '雙方協議和棋' : '重複局面，判和';
   } else if (status.kind === 'needs-decision') {
@@ -1176,6 +1181,12 @@ function renderStatus(): void {
   renderTurnBanners(status);
   drawBtn.hidden = !(status.kind === 'needs-decision' || aiNoMove || noCaptureHint);
   undoBtn.disabled = game.moves.length === 0;
+  // 認輸停用條件比照西洋棋：已終局、尚無著法、試走中、動畫中停用；
+  // 電腦思考中可認輸（handler 先 invalidateConditions 停止思考）。
+  // needs-decision 暫停裁決未終局，仍可認輸結束
+  resignBtn.disabled =
+    gameFinished() || game.moves.length === 0 ||
+    teach.stage === 'trial' || animating !== null;
   hintBtn.disabled =
     thinking || animating !== null || gameOver() || !isHumanTurn() || !hintAllowed() ||
     teach.stage === 'arrow' || (teach.stage === 'trial' && teach.trialArrow);
@@ -1218,6 +1229,14 @@ function renderStatus(): void {
       pair.appendChild(black);
     }
     li.appendChild(pair);
+    notationListEl.appendChild(li);
+  }
+  // 記譜記錄認輸結果（西洋棋記譜未記結果，此處照規格記錄，差異已回報）
+  if (status.kind === 'resigned') {
+    const li = document.createElement('li');
+    li.className = 'result';
+    li.textContent =
+      `${colorName(status.loser)}認輸，${colorName(status.winner)}勝`;
     notationListEl.appendChild(li);
   }
   notationListEl.scrollTop = notationListEl.scrollHeight;
@@ -1305,6 +1324,23 @@ cancelHintBtn.addEventListener('click', () => {
 drawBtn.addEventListener('click', () => {
   invalidateConditions();
   game.agreeDraw();
+  save();
+  render();
+});
+
+// 認輸（比照西洋棋）：人機玩家認輸、雙人目前回合方認輸；
+// 有確認對話框（人機「確定要認輸嗎？」、雙人指明認輸方），
+// 電腦思考中也可認輸，先停止思考與教學搜尋再終局。
+// 悔棋可回到認輸前繼續下（core undo 清除認輸）
+resignBtn.addEventListener('click', () => {
+  if (gameFinished() || game.moves.length === 0) return;
+  const color: Color = mode === 'ai' ? humanColor : game.sideToMove;
+  const question = mode === 'ai'
+    ? '確定要認輸嗎？'
+    : `確定要讓${colorName(color)}認輸嗎？`;
+  if (!window.confirm(question)) return;
+  invalidateConditions();
+  game.resign(color);
   save();
   render();
 });

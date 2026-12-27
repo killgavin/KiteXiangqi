@@ -102,6 +102,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 }
 #notationList .pair { display: flex; gap: 1rem; }
 #notationList .pair span { min-width: 5.5em; }
+#notationList .result { list-style: none; font-weight: 700; }
 textarea { width: 100%; resize: vertical; }
 #message { min-height: 1.4em; color: var(--accent); }
 details { font-size: 0.9rem; line-height: 1.6; }

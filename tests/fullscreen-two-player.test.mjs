@@ -79,9 +79,9 @@ test('FAB 切換面板、點面板外或 Esc 收起，展開後不自動收起',
   assert.match(main, /panelFabBtn\.setAttribute\('aria-expanded', String\(open\)\)/);
 });
 
-test('模式切換與還原：切人機離開滿版、存檔雙人啟動直接滿版、SW 升 v7', () => {
+test('模式切換與還原：切人機離開滿版、存檔雙人啟動直接滿版、SW 升 v8', () => {
   // modeSelect change 與啟動 load() 後都呼叫 updateTwoFullscreen
   assert.equal(main.split('updateTwoFullscreen();').length - 1, 2);
   assert.ok(main.indexOf('load();') < main.lastIndexOf('updateTwoFullscreen();'));
-  assert.match(sw, /const CACHE = 'kite-xiangqi-v7'/);
+  assert.match(sw, /const CACHE = 'kite-xiangqi-v8'/);
 });
